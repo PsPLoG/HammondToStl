@@ -218,8 +218,8 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
           <line x1={-d.width/2} y1="0" x2={d.width/2} y2="0" className="centerline" />
           <line x1="0" y1={-d.height/2} x2="0" y2={d.height/2} className="centerline" />
           {focused && showGuides && <>
-            {snaps?.u !== null && <line x1={snaps.u} y1={-d.height/2} x2={snaps.u} y2={d.height/2} className="snapline" />}
-            {snaps?.v !== null && <line x1={-d.width/2} y1={snaps.v} x2={d.width/2} y2={snaps.v} className="snapline" />}
+            {snaps && snaps.u !== null && <line x1={snaps.u} y1={-d.height/2} x2={snaps.u} y2={d.height/2} className="snapline" />}
+            {snaps && snaps.v !== null && <line x1={-d.width/2} y1={snaps.v} x2={d.width/2} y2={snaps.v} className="snapline" />}
             <g className="measurement">
               <line x1={-d.width/2} y1={focusedScreen.v} x2={focusedScreen.u-r} y2={focusedScreen.v} />
               <line x1={focusedScreen.u+r} y1={focusedScreen.v} x2={d.width/2} y2={focusedScreen.v} />
