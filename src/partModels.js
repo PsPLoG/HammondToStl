@@ -5,13 +5,14 @@ import ledCad from './cad/kicadLed5mm.json' with { type: 'json' };
 // No procedural hardware meshes. The only built-in reference geometry is
 // triangulated from KiCad's original LED_D5.0mm.wrl (CC-BY-SA 4.0).
 // All other parts MUST be rendered from imported, product-specific CAD.
-function makeKiCadLed() {
+function makeKiCadLed(wall) {
   const root = new THREE.Group();
   for (const source of ledCad.meshes) {
     const positions = new Float32Array(source.positions.length);
     for (let i = 0; i < positions.length; i += 3) {
-      positions[i] = source.positions[i] * ledCad.unitScale;
-      positions[i + 1] = (source.positions[i + 2] - 2.5) * ledCad.unitScale;
+      // The lens is centred between the leads. Its flange seats under the panel.
+      positions[i] = (source.positions[i] - 0.5) * ledCad.unitScale;
+      positions[i + 1] = (source.positions[i + 2] - 1.5748) * ledCad.unitScale - wall;
       positions[i + 2] = source.positions[i + 1] * ledCad.unitScale;
     }
     const indices = source.indices.slice();
@@ -33,7 +34,7 @@ function makeKiCadLed() {
 
 export function makePartReference(part, preset, wall) {
   if (part.type !== 'led') return null;
-  const root = makeKiCadLed();
+  const root = makeKiCadLed(wall);
   const transform = partWorld(part, preset, wall, wall / 2);
   root.position.set(...transform.position);
   root.rotation.set(...transform.rotation);

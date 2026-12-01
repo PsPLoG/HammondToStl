@@ -32,6 +32,25 @@ test('the only built-in model comes from KiCad LED CAD triangles', () => {
   assert.ok(led.children.every(child => child.isMesh && child.geometry.index?.count > 0));
   led.traverse(node => { if(node.isMesh){node.geometry.dispose();node.material.dispose();} });
 });
+test('the LED lens is centred in its hole and the flange seats at the inner panel face', () => {
+  const part = { type: 'led', face: 'top', u: 9, v: 14 };
+  for (const thickness of [2.4, 5]) {
+    const led = makePartReference(part, preset, thickness);
+    led.updateMatrixWorld(true);
+    const lens = new THREE.Box3().setFromObject(led.children[0]);
+    const flange = new THREE.Box3().setFromObject(led.children[2]);
+    const centre = lens.getCenter(new THREE.Vector3());
+    assert.ok(Math.abs(centre.x - part.u) < 1e-4);
+    assert.ok(Math.abs(centre.z - part.v) < 1e-4);
+    assert.ok(Math.abs(flange.max.y - (preset.h - thickness)) < 1e-4);
+    led.traverse(node => {
+      if (node.isMesh) {
+        node.geometry.dispose();
+        node.material.dispose();
+      }
+    });
+  }
+});
 test('the 16mm RV16 potentiometer points to a STEP source, not a 9mm substitute', () => {
   const pot = CAD_CATALOG.potentiometer[0];
   assert.match(pot.label,/RV16AF-41-15R1/);
@@ -129,6 +148,21 @@ test('HOOYA 6-pin jack is bundled with authentic VRML triangles and does not req
   const cad=await loadCatalogCad('audioJack','hooya-pj609ba');
   assert.equal(cad.group.children.length,2);
   assert.ok(cad.group.children.every(mesh=>mesh.isMesh && mesh.geometry.index.count>0));
+  const part = DEFAULT_PARTS.find(part => part.jackType === 'turtle-pj609ba');
+  const model = makeMountedCadPart(part, preset, wall, cad);
+  model.updateMatrixWorld(true);
+  const metal = model.children[0].children[0].children[1];
+  const vertices = metal.geometry.getAttribute('position');
+  const bushing = new THREE.Box3();
+  const point = new THREE.Vector3();
+  for (let i = 0; i < vertices.count; i += 1) {
+    point.fromBufferAttribute(vertices, i);
+    if (point.y < 1) bushing.expandByPoint(point.applyMatrix4(metal.matrixWorld));
+  }
+  const centre = bushing.getCenter(new THREE.Vector3());
+  const [, holeY, holeZ] = partWorld(part, preset, wall, wall / 2).position;
+  assert.ok(Math.abs(centre.y - holeY) < 1e-4);
+  assert.ok(Math.abs(centre.z - holeZ) < 1e-4);
   cad.group.traverse(mesh=>{ if(mesh.isMesh){mesh.geometry.dispose();mesh.material.dispose();} });
 });
 

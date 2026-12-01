@@ -333,16 +333,16 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
     const selected = p.id === selectedId;
     return <mesh key={p.id} position={x.position} rotation={orientation} onClick={e => { e.stopPropagation(); onSelect(p.id); onFace(p.face, true); }}>
       <torusGeometry args={[p.hole / 2 + 1.1, selected ? 0.62 : 0.35, 7, 32]} />
-      <meshBasicMaterial color={selected ? '#baff78' : '#72c1b6'} transparent opacity={selected ? 1 : .56} depthTest={false} />
+      <meshBasicMaterial color={selected ? '#baff78' : '#72c1b6'} transparent opacity={selected ? 1 : .56} depthWrite={false} />
     </mesh>;
   });
   const label = selected ? partWorld(selected, preset, settings.wall, settings.wall / 2 + 6.5).position : null;
   return <>
-    <mesh geometry={cleanShell.geometry} onClick={clickShell} castShadow receiveShadow>
+    <mesh geometry={cleanShell.geometry} onClick={clickShell}>
       <meshStandardMaterial color="#8ca4a5" metalness={0.47} roughness={0.36} side={THREE.DoubleSide}
         transparent={!!settings.xray} opacity={settings.xray ? .24 : 1} depthWrite={!settings.xray} />
     </mesh>
-    {settings.showLid && <mesh geometry={cleanLid.geometry} position={[0, settings.exploded ? -14 : 0, 0]} castShadow receiveShadow>
+    {settings.showLid && <mesh geometry={cleanLid.geometry} position={[0, settings.exploded ? -14 : 0, 0]}>
       <meshStandardMaterial color="#6b888b" metalness={0.38} roughness={0.42} side={THREE.DoubleSide} />
     </mesh>}
     {boards.map(board => <mesh key={board.id} position={[board.x, board.bottomY + board.thickness/2, board.z]}
@@ -379,10 +379,10 @@ function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, on
         className={showCornerFill ? 'active' : ''} onClick={() => setShowCornerFill(x => !x)}><Layers3 size={16} /></button>
     </div>
     <div className="preview-viewport">
-      <Canvas key={cameraKey} shadows camera={{ position: [preset.w * 1.7, preset.h * 3.7, preset.l * 1.65], fov: 39, near: 0.1, far: 1200 }} dpr={[1, 1.8]} gl={{ antialias: true, alpha: true }}>
+      <Canvas key={cameraKey} camera={{ position: [preset.w * 1.7, preset.h * 3.7, preset.l * 1.65], fov: 39, near: 0.1, far: 1200 }} dpr={[1, 1.8]} gl={{ antialias: true, alpha: true }}>
         <color attach="background" args={['#e5eceb']} />
         <ambientLight intensity={1.55} />
-        <directionalLight position={[110, 170, 90]} intensity={2.4} castShadow shadow-mapSize={[1024, 1024]} />
+        <directionalLight position={[110, 170, 90]} intensity={2.4} />
         <directionalLight position={[-100, 50, -80]} intensity={0.9} />
         <group position={flipTransform.pivot} rotation={flipTransform.rotation}>
           <group position={flipTransform.origin}>
