@@ -160,46 +160,70 @@ function sectionPath(section) {
   return section.toPolygons().map(polygon => 'M' + polygon.map(([x, y]) => `${x} ${-y}`).join('L') + 'Z').join('');
 }
 
+const MIN_THIN_AREA = 0.005;
+
+function nozzleArtwork(original, allowed, artwork, preview, CrossSection, keep) {
+  const mode = artwork.thinMode;
+  if (!preview && mode !== 'hide' && mode !== 'thicken') return { section: original };
+
+  // A round extrusion line needs a centre path that is at least half a nozzle
+  // from the edges. Leave 0.01 mm of total tolerance for equal-width strokes.
+  const reach = (artwork.nozzle ?? DEFAULT_ARTWORK_NOZZLE) / 2 - 0.005;
+  const offset = (section, distance) => keep(section.offset(distance, 'Round', 2, 16));
+  const printable = section => {
+    const core = offset(section, -reach);
+    const outer = offset(core, reach);
+    return keep(CrossSection.intersection(keep(outer.simplify(0.002)), section));
+  };
+  const originalPrintable = printable(original);
+  let thin = keep(CrossSection.difference(original, originalPrintable));
+  if (mode === 'hide') return { section: originalPrintable, removed: thin.area() > MIN_THIN_AREA };
+  if (mode !== 'thicken' || thin.area() <= MIN_THIN_AREA) return { section: original, thin };
+
+  let expanded = original;
+  let supported = originalPrintable;
+  // Grow only the still-narrow areas in small steps. Keep new material only
+  // where the nozzle fits after clipping to the panel and hole clearances.
+  for (let step = 1; step <= 3 && thin.area() > MIN_THIN_AREA; step += 1) {
+    const growth = offset(thin, reach * step / 3);
+    const combined = keep(CrossSection.union(expanded, growth));
+    expanded = keep(CrossSection.intersection(combined, allowed));
+    supported = printable(expanded);
+    thin = keep(CrossSection.difference(original, supported));
+  }
+  const section = keep(CrossSection.union(original, supported));
+  return { section, thin, thickened: section.area() - original.area() > MIN_THIN_AREA };
+}
+
 export function buildArtwork(preset, parts, artwork, { preview = false } = {}) {
   return withSolidKernel(({ Manifold, CrossSection, keep, place }) => {
     const contours = artworkContours(artwork);
     const mask = keep(CrossSection.ofPolygons(contours, artwork.outline ? 'EvenOdd' : 'NonZero'));
     const outline = roundedRectangle(preset.w - 1, preset.l - 1, preset.radius - 0.5);
     const panel = keep(CrossSection.ofPolygons([outline.getPoints(10).map(({ x, y }) => [x, y])], 'NonZero'));
-    const onPanel = keep(CrossSection.intersection(mask, panel));
     const holes = parts.filter(part => part.face === 'top').map(part => {
       const hole = keep(CrossSection.circle(part.hole / 2 + 0.4, 48));
       return keep(hole.translate([part.u, -part.v]));
     });
-    const original = keep(CrossSection.difference([onPanel, ...holes]));
+    const allowed = keep(CrossSection.difference([panel, ...holes]));
+    const original = keep(CrossSection.intersection(mask, allowed));
     if (original.isEmpty()) return { clipped: true };
 
-    let printable = original;
-    let thin;
-    if (preview || artwork.hideThin) {
-      // A round bead cannot reach features whose local width is below its diameter.
-      // Leave 0.01 mm of tolerance so a nominally equal-width stroke survives.
-      const reach = (artwork.nozzle ?? DEFAULT_ARTWORK_NOZZLE) / 2 - 0.005;
-      const core = keep(original.offset(-reach, 'Round', 2, 16));
-      const grown = keep(core.offset(reach, 'Round', 2, 16));
-      const clean = keep(grown.simplify(0.002));
-      printable = keep(CrossSection.intersection(clean, original));
-      if (preview) thin = keep(CrossSection.difference(original, printable));
-    }
-    const section = artwork.hideThin ? printable : original;
-    const showThin = thin && thin.area() > 0.005;
+    const { section, thin, removed, thickened } = nozzleArtwork(original, allowed, artwork, preview, CrossSection, keep);
     const extrudeAt = (shape, height, base) =>
       solidMesh(place(Manifold.extrude(shape, height), [0, base, 0], [-90, 0, 0]));
     let mesh;
     try {
       mesh = section.isEmpty() ? null : extrudeAt(section, artwork.relief, preset.h);
-      const warning = showThin && !artwork.hideThin;
+      const warning = preview && thin && thin.area() > MIN_THIN_AREA;
       return {
         mesh,
         path: preview && mesh ? sectionPath(section) : '',
         thinPath: warning ? sectionPath(thin) : '',
         thinMesh: warning ? extrudeAt(thin, 0.015, preset.h + artwork.relief) : null,
-        hasThin: Boolean(showThin),
+        hasThin: Boolean(warning),
+        removed,
+        thickened,
       };
     } catch (error) {
       mesh?.geometry.dispose();

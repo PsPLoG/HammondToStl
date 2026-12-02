@@ -813,7 +813,7 @@ export default function App() {
       setArtwork(previous => previous ? fitArtwork({
         ...next, width: previous.width, u: previous.u, v: previous.v,
         relief: previous.relief, color: previous.color,
-        nozzle: previous.nozzle, hideThin: previous.hideThin,
+        nozzle: previous.nozzle, thinMode: previous.thinMode,
       }, preset) : next);
       setActiveFace('top');
       notify('상판 이미지를 추가했습니다.');
@@ -836,7 +836,7 @@ export default function App() {
 
   const artworkKey = useMemo(() => artwork && JSON.stringify([
     artwork.rows, artwork.outline, artwork.maskWidth, artwork.maskHeight,
-    artwork.u, artwork.v, artwork.width, artwork.relief, artwork.nozzle, artwork.hideThin,
+    artwork.u, artwork.v, artwork.width, artwork.relief, artwork.nozzle, artwork.thinMode,
   ]), [artwork]);
   const modelKey = useMemo(() => JSON.stringify({
     enclosure: settings.enclosure, closure: settings.closure,
@@ -1094,16 +1094,21 @@ export default function App() {
             <NumberField label="이미지 중심 Z" value={round1(artwork.v)} onCommit={v => replaceArtwork({ v })} />
             <NumberField label="양각 높이" value={artwork.relief} min={0.2} max={2} onCommit={relief => replaceArtwork({ relief })} />
             <label className="artwork-color">이미지 색상 <input type="color" value={artwork.color} onChange={event => replaceArtwork({ color: event.target.value })} /></label>
-            <label className="artwork-nozzle">노즐 지름 <select value={artwork.nozzle} onChange={event => replaceArtwork({ nozzle: Number(event.target.value) })}>
+            <label className="artwork-select">노즐 지름 <select value={artwork.nozzle} onChange={event => replaceArtwork({ nozzle: Number(event.target.value) })}>
               {ARTWORK_NOZZLES.map(diameter => <option key={diameter} value={diameter}>{diameter} mm</option>)}
             </select></label>
+            <label className="artwork-select">가는 선 처리 <select value={artwork.thinMode} onChange={event => replaceArtwork({ thinMode: event.target.value })}>
+              <option value="warn">빨간색 표시</option>
+              <option value="hide">미리보기와 3MF에서 제외</option>
+              <option value="thicken">선택한 노즐에 맞게 굵게</option>
+            </select></label>
           </div>
-          <label className="artwork-filter"><input type="checkbox" checked={artwork.hideThin}
-            onChange={event => replaceArtwork({ hideThin: event.target.checked })} /> 가는 영역을 미리보기와 3MF에서 제외</label>
           <p>2D 상판에서 이미지를 드래그하거나 중심 좌표를 입력해 배치할 수 있습니다.</p>
           {artworkPreview?.clipped && <p role="status">상판에 남은 이미지가 없습니다. 위치나 너비를 바꿔 주세요.</p>}
-          {artworkPreview?.hasThin && <p className="artwork-width-warning" role="status">{artwork.hideThin ?
-            '선택한 노즐 기준으로 가는 영역을 제외했습니다.' :
+          {artworkPreview?.removed && <p role="status">선택한 노즐 기준으로 가는 영역을 미리보기와 3MF에서 제외합니다.</p>}
+          {artworkPreview?.thickened && <p role="status">가는 영역을 굵게 보정했습니다. 3MF에도 적용됩니다.</p>}
+          {artworkPreview?.hasThin && <p className="artwork-width-warning" role="status">{artwork.thinMode === 'thicken' ?
+            '빨간색은 보정 후에도 선택한 노즐 기준보다 가는 영역입니다.' :
             '빨간색은 선택한 노즐로 출력이 어려운 영역입니다.'}</p>}
         </section>}
         <div className="bottom-cards">

@@ -90,8 +90,8 @@ test('nozzle analysis marks a 0.3 mm stroke and can remove it from exported artw
     nozzle: 0.4,
   }, preset);
   const warning = await buildArtwork(preset, [], artwork, { preview: true });
-  const filtered = await buildArtwork(preset, [], { ...artwork, hideThin: true });
-  const fineNozzle = await buildArtwork(preset, [], { ...artwork, nozzle: 0.2, hideThin: true });
+  const filtered = await buildArtwork(preset, [], { ...artwork, thinMode: 'hide' });
+  const fineNozzle = await buildArtwork(preset, [], { ...artwork, nozzle: 0.2, thinMode: 'hide' });
   const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
   const hit = (mesh, z) => new THREE.Raycaster(new THREE.Vector3(0, 32, z), new THREE.Vector3(0, -1, 0))
     .intersectObject(new THREE.Mesh(mesh.geometry, material)).length > 0;
@@ -104,13 +104,43 @@ test('nozzle analysis marks a 0.3 mm stroke and can remove it from exported artw
     assert.equal(hit(filtered.mesh, 0.45), false);
     assert.equal(hit(filtered.mesh, -1), true);
     assert.equal(hit(fineNozzle.mesh, 0.45), true);
-    const onlyThin = { ...artwork, outline: [artwork.outline[1]], hideThin: true };
+    const onlyThin = { ...artwork, outline: [artwork.outline[1]], thinMode: 'hide' };
     const result = await buildArtwork(preset, [], onlyThin, { preview: true });
     assert.equal(result.mesh, null);
-    assert.equal(result.hasThin, true);
+    assert.equal(result.removed, true);
     assert.equal(result.thinPath, '');
   } finally {
     material.dispose();
     [warning.mesh, warning.thinMesh, filtered.mesh, fineNozzle.mesh].forEach(mesh => mesh.geometry.dispose());
+  }
+});
+
+test('auto-thicken preserves the stroke, clears drilled holes, and uses the same geometry in 3MF', async () => {
+  const source = {
+    outline: [[0, 0, 2000, 0, 2000, 30, 0, 30]],
+    maskWidth: 2000, maskHeight: 30, width: 20, nozzle: 0.4,
+  };
+  assert.equal(sanitizeArtwork({ ...source, hideThin: true }, preset).thinMode, 'hide');
+  const artwork = sanitizeArtwork({ ...source, thinMode: 'thicken' }, preset);
+  const parts = [{ face: 'top', hole: 6, u: 0, v: 0 }];
+  const drawing = await buildArtwork(preset, parts, artwork, { preview: true });
+  const exported = await buildArtwork(preset, parts, artwork);
+  const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  const object = new THREE.Mesh(drawing.mesh.geometry, material);
+  const atY = preset.h + artwork.relief / 2;
+  try {
+    assert.equal(drawing.thickened, true);
+    assert.ok(drawing.path);
+    const intersections = x => new THREE.Raycaster(new THREE.Vector3(x, atY, -2), new THREE.Vector3(0, 0, 1))
+      .intersectObject(object).map(hit => hit.point.z);
+    const positions = intersections(6);
+    assert.equal(positions.length, 2);
+    assert.ok(positions[1] - positions[0] >= artwork.nozzle);
+    assert.deepEqual(intersections(3.3), [], 'growth must respect the drill clearance');
+    assert.deepEqual(drawing.mesh.geometry.attributes.position.array, exported.mesh.geometry.attributes.position.array);
+    assert.deepEqual(drawing.mesh.geometry.index.array, exported.mesh.geometry.index.array);
+  } finally {
+    material.dispose();
+    [drawing.mesh, drawing.thinMesh, exported.mesh].forEach(mesh => mesh?.geometry.dispose());
   }
 });

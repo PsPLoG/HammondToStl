@@ -51,7 +51,7 @@ export function sanitizeArtwork(raw, preset) {
     relief: Math.min(2, Math.max(0.2, Number(raw.relief) || 0.6)),
     color: artworkColor(raw.color),
     nozzle: ARTWORK_NOZZLES.includes(Number(raw.nozzle)) ? Number(raw.nozzle) : DEFAULT_ARTWORK_NOZZLE,
-    hideThin: raw.hideThin === true,
+    thinMode: ['warn', 'hide', 'thicken'].includes(raw.thinMode) ? raw.thinMode : raw.hideThin === true ? 'hide' : 'warn',
   }, preset);
 }
 
