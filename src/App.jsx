@@ -471,7 +471,7 @@ function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, on
         className={showCornerFill ? 'active' : ''} onClick={() => setShowCornerFill(x => !x)}><Layers3 size={16} /></button>
     </div>
     <div className="preview-viewport">
-      <Canvas key={cameraKey} camera={{ position: [preset.w * 1.7, preset.h * 3.7, preset.l * 1.65], fov: 39, near: 0.1, far: 1200 }} dpr={[1, 1.8]} gl={{ antialias: true, alpha: true }}>
+      <Canvas key={cameraKey} camera={{ position: [preset.w * 1.7, preset.h * 3.7, preset.l * 1.65], fov: 39, near: 0.1, far: 1200 }} dpr={[1, 2]} gl={{ antialias: true, alpha: true }}>
         <color attach="background" args={['#e5eceb']} />
         <ambientLight intensity={1.55} />
         <directionalLight position={[110, 170, 90]} intensity={2.4} />
@@ -865,7 +865,7 @@ export default function App() {
   }, [settings, parts, boards, artwork]);
 
   const artworkKey = useMemo(() => artwork && JSON.stringify([
-    artwork.rows, artwork.outline, artwork.maskWidth, artwork.maskHeight,
+    artwork.rows, artwork.outline, artwork.maskWidth, artwork.maskHeight, artwork.vectorGroups,
     artwork.u, artwork.v, artwork.width, artwork.relief, artwork.nozzle, artwork.thinMode,
   ]), [artwork]);
   const modelKey = useMemo(() => JSON.stringify({

@@ -185,3 +185,31 @@ test('auto-thicken keeps close parallel strokes and the channel in a connected s
     material.dispose();
   }
 });
+
+test('vector artwork preserves SVG fill rules and unions overlapping painted paths', async () => {
+  const rectangle = (l, t, r, b) => [l, t, r, t, r, b, l, b];
+  const source = {
+    outline: [rectangle(0, 0, 10000, 10000), rectangle(2000, 2000, 8000, 8000),
+      rectangle(4500, 4500, 10500, 5500)],
+    maskWidth: 10500,
+    maskHeight: 10000,
+    width: 21,
+    vectorGroups: [{ count: 2, evenOdd: true }, { count: 1, evenOdd: false }],
+  };
+  assert.equal(sanitizeArtwork({ ...source, vectorGroups: [{ count: 4, evenOdd: false }] }, preset), null);
+  const artwork = sanitizeArtwork(source, preset);
+  const { mesh } = await buildArtwork(preset, [], artwork);
+  const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  const object = new THREE.Mesh(mesh.geometry, material);
+  const filled = (x, z) => new THREE.Raycaster(new THREE.Vector3(x, 32, z), new THREE.Vector3(0, -1, 0))
+    .intersectObject(object).length > 0;
+  try {
+    assert.equal(filled(-3, 0), false, 'even-odd hole must be open');
+    assert.equal(filled(0, 0), true, 'a separately painted path must fill part of the hole');
+    assert.equal(filled(8, 0), true, 'overlap must stay filled');
+    assert.equal(filled(8, 4), true, 'original outer path remains');
+  } finally {
+    material.dispose();
+    mesh.geometry.dispose();
+  }
+});

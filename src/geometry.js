@@ -184,7 +184,7 @@ function nozzleArtwork(original, allowed, artwork, preview, CrossSection, keep) 
   // A round extrusion line needs a centre path that is at least half a nozzle
   // from the edges. Leave 0.01 mm of total tolerance for equal-width strokes.
   const reach = (artwork.nozzle ?? DEFAULT_ARTWORK_NOZZLE) / 2 - 0.005;
-  const offset = (section, distance) => keep(section.offset(distance, 'Round', 2, 16));
+  const offset = (section, distance) => keep(section.offset(distance, 'Round', 2, 32));
   const printable = section => {
     const core = offset(section, -reach);
     const outer = offset(core, reach);
@@ -221,9 +221,21 @@ function nozzleArtwork(original, allowed, artwork, preview, CrossSection, keep) 
 
 export function buildArtwork(preset, parts, artwork, { preview = false } = {}) {
   return withSolidKernel(({ Manifold, CrossSection, keep, place }) => {
-    const mask = keep(CrossSection.ofPolygons(artworkContours(artwork), artwork.outline ? 'EvenOdd' : 'NonZero'));
-    const smooth = artwork.outline && keep(CrossSection.ofPolygons(artworkContours(artwork, true), 'EvenOdd'));
-    const image = smooth && sectionTopology(smooth) === sectionTopology(mask) ? smooth : mask;
+    const contours = artworkContours(artwork);
+    let image;
+    if (artwork.vectorGroups) {
+      let index = 0;
+      const fills = artwork.vectorGroups.map(({ count, evenOdd }) => {
+        const section = keep(CrossSection.ofPolygons(contours.slice(index, index + count), evenOdd ? 'EvenOdd' : 'NonZero'));
+        index += count;
+        return section;
+      });
+      image = keep(CrossSection.union(fills));
+    } else {
+      const mask = keep(CrossSection.ofPolygons(contours, artwork.outline ? 'EvenOdd' : 'NonZero'));
+      const smooth = artwork.outline && keep(CrossSection.ofPolygons(artworkContours(artwork, true), 'EvenOdd'));
+      image = smooth && sectionTopology(smooth) === sectionTopology(mask) ? smooth : mask;
+    }
     const outline = roundedRectangle(preset.w - 1, preset.l - 1, preset.radius - 0.5);
     const panel = keep(CrossSection.ofPolygons([outline.getPoints(10).map(({ x, y }) => [x, y])], 'NonZero'));
     const holes = parts.filter(part => part.face === 'top').map(part => {

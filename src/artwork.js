@@ -36,6 +36,7 @@ export function sanitizeArtwork(raw, preset) {
   if (validImageOutline(raw)) {
     const { outline, maskWidth, maskHeight } = raw;
     image = { outline, maskWidth, maskHeight };
+    if (raw.vectorGroups) image.vectorGroups = raw.vectorGroups;
   } else {
     const rows = raw.rows;
     if (!Array.isArray(rows) || !rows.length || rows.length > 96 ||
@@ -59,6 +60,17 @@ export async function readArtwork(file, preset) {
   if (!/\.(png|jpe?g|webp|svg)$/i.test(file.name) || file.size > 10 * 1024 * 1024) {
     throw new Error('10 MB 이하의 PNG, JPG, WebP 또는 SVG를 선택하세요.');
   }
+  const width = Math.min(30, preset.w * 0.6);
+  if (/\.svg$/i.test(file.name)) {
+    try {
+      const { readVectorArtwork } = await import('./artworkVector.js');
+      const vector = readVectorArtwork(await file.text());
+      const artwork = vector && sanitizeArtwork({ ...vector, width }, preset);
+      if (artwork) return artwork;
+    } catch {
+      // A browser-renderable SVG may use features outside the vector subset.
+    }
+  }
   const url = URL.createObjectURL(file);
   try {
     const image = new Image();
@@ -72,7 +84,7 @@ export async function readArtwork(file, preset) {
     context.imageSmoothingQuality = 'high';
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     const traced = traceImageOutline(context.getImageData(0, 0, canvas.width, canvas.height));
-    const artwork = traced && sanitizeArtwork({ ...traced, width: Math.min(30, preset.w * 0.6) }, preset);
+    const artwork = traced && sanitizeArtwork({ ...traced, width }, preset);
     if (!artwork) throw new Error('이미지에서 인쇄할 도형을 찾지 못했습니다.');
     return artwork;
   } finally {

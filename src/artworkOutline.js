@@ -1,6 +1,7 @@
 const SUBPIXELS = 16;
 const MAX_VERTICES = 60_000;
 export const ARTWORK_SAMPLE_SIZE = 768;
+export const ARTWORK_VECTOR_GRID = 32768;
 const COMPLEXITY_ERROR = '이미지 윤곽이 너무 복잡합니다. 배경을 정리하거나 선화 이미지를 사용하세요.';
 
 function simplifyClosed(points) {
@@ -129,10 +130,14 @@ export function traceImageOutline({ data, width, height }) {
 }
 
 export function validImageOutline(raw) {
-  const { outline, maskWidth, maskHeight } = raw ?? {};
-  const maxDimension = (ARTWORK_SAMPLE_SIZE + 2) * SUBPIXELS;
+  const { outline, maskWidth, maskHeight, vectorGroups } = raw ?? {};
+  const maxDimension = vectorGroups ? ARTWORK_VECTOR_GRID : (ARTWORK_SAMPLE_SIZE + 2) * SUBPIXELS;
   if (![maskWidth, maskHeight].every(value => Number.isInteger(value) && value > 0 && value <= maxDimension) ||
       !Array.isArray(outline) || !outline.length || outline.length > MAX_VERTICES / 3) return false;
+  if (vectorGroups && (!Array.isArray(vectorGroups) || !vectorGroups.length ||
+      vectorGroups.length > outline.length || !vectorGroups.every(group =>
+        group && Number.isInteger(group.count) && group.count > 0 && typeof group.evenOdd === 'boolean') ||
+      vectorGroups.reduce((total, group) => total + group.count, 0) !== outline.length)) return false;
   let coordinates = 0;
   for (const contour of outline) {
     if (!Array.isArray(contour) || contour.length < 6 || contour.length % 2) return false;
