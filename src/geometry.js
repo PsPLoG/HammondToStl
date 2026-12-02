@@ -4,7 +4,7 @@ import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { strToU8, zipSync } from 'fflate';
 import { partWorld } from './layout.js';
 import { COMPACT_SCREW, getFastenerLayout, getCornerWebs } from './fasteners.js';
-import { artworkColor, artworkContours } from './artwork.js';
+import { artworkColor, artworkContours, DEFAULT_ARTWORK_NOZZLE } from './artwork.js';
 
 
 function roundedRectangle(w, l, radius) {
@@ -44,7 +44,7 @@ function solidKernel() {
   return kernelPromise;
 }
 
-async function buildSolidMesh(build) {
+async function withSolidKernel(build) {
   const { Manifold, CrossSection } = await solidKernel();
   const solids = [];
   const keep = solid => {
@@ -68,21 +68,27 @@ async function buildSolidMesh(build) {
     return place(Manifold.cylinder(depth, radius, radius, segments, true), position, [x - 90, y, z]);
   };
   try {
-    const solid = build({ Manifold, CrossSection, keep, place, extrude, cylinder });
-    if (!solid) return null;
-    const status = solid.status();
-    if (status !== 'NoError' || solid.isEmpty()) {
-      throw new Error('닫힌 솔리드 메시를 생성할 수 없습니다. (' + status + ')');
-    }
-    const { vertProperties, triVerts } = solid.getMesh();
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(vertProperties, 3));
-    geometry.setIndex(new THREE.BufferAttribute(triVerts, 1));
-    geometry.computeVertexNormals();
-    return new THREE.Mesh(geometry);
+    return build({ Manifold, CrossSection, keep, place, extrude, cylinder });
   } finally {
     for (const solid of solids.reverse()) solid.delete();
   }
+}
+
+function solidMesh(solid) {
+  const status = solid.status();
+  if (status !== 'NoError' || solid.isEmpty()) {
+    throw new Error('닫힌 솔리드 메시를 생성할 수 없습니다. (' + status + ')');
+  }
+  const { vertProperties, triVerts } = solid.getMesh();
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(vertProperties, 3));
+  geometry.setIndex(new THREE.BufferAttribute(triVerts, 1));
+  geometry.computeVertexNormals();
+  return new THREE.Mesh(geometry);
+}
+
+function buildSolidMesh(build) {
+  return withSolidKernel(context => solidMesh(build(context)));
 }
 
 function cornerShape(web) {
@@ -150,9 +156,12 @@ export function buildLid(preset, settings) {
   });
 }
 
-export async function buildArtwork(preset, parts, artwork) {
-  let path;
-  const mesh = await buildSolidMesh(({ Manifold, CrossSection, keep, place }) => {
+function sectionPath(section) {
+  return section.toPolygons().map(polygon => 'M' + polygon.map(([x, y]) => `${x} ${-y}`).join('L') + 'Z').join('');
+}
+
+export function buildArtwork(preset, parts, artwork, { preview = false } = {}) {
+  return withSolidKernel(({ Manifold, CrossSection, keep, place }) => {
     const contours = artworkContours(artwork);
     const mask = keep(CrossSection.ofPolygons(contours, artwork.outline ? 'EvenOdd' : 'NonZero'));
     const outline = roundedRectangle(preset.w - 1, preset.l - 1, preset.radius - 0.5);
@@ -162,13 +171,41 @@ export async function buildArtwork(preset, parts, artwork) {
       const hole = keep(CrossSection.circle(part.hole / 2 + 0.4, 48));
       return keep(hole.translate([part.u, -part.v]));
     });
-    const relief = keep(CrossSection.difference([onPanel, ...holes]));
-    if (relief.isEmpty()) return null;
-    path = relief.toPolygons().map(polygon => 'M' + polygon.map(([x, y]) => `${x} ${-y}`).join('L') + 'Z').join('');
-    return place(Manifold.extrude(relief, artwork.relief), [0, preset.h, 0], [-90, 0, 0]);
+    const original = keep(CrossSection.difference([onPanel, ...holes]));
+    if (original.isEmpty()) return { clipped: true };
+
+    let printable = original;
+    let thin;
+    if (preview || artwork.hideThin) {
+      // A round bead cannot reach features whose local width is below its diameter.
+      // Leave 0.01 mm of tolerance so a nominally equal-width stroke survives.
+      const reach = (artwork.nozzle ?? DEFAULT_ARTWORK_NOZZLE) / 2 - 0.005;
+      const core = keep(original.offset(-reach, 'Round', 2, 16));
+      const grown = keep(core.offset(reach, 'Round', 2, 16));
+      const clean = keep(grown.simplify(0.002));
+      printable = keep(CrossSection.intersection(clean, original));
+      if (preview) thin = keep(CrossSection.difference(original, printable));
+    }
+    const section = artwork.hideThin ? printable : original;
+    const showThin = thin && thin.area() > 0.005;
+    const extrudeAt = (shape, height, base) =>
+      solidMesh(place(Manifold.extrude(shape, height), [0, base, 0], [-90, 0, 0]));
+    let mesh;
+    try {
+      mesh = section.isEmpty() ? null : extrudeAt(section, artwork.relief, preset.h);
+      const warning = showThin && !artwork.hideThin;
+      return {
+        mesh,
+        path: preview && mesh ? sectionPath(section) : '',
+        thinPath: warning ? sectionPath(thin) : '',
+        thinMesh: warning ? extrudeAt(thin, 0.015, preset.h + artwork.relief) : null,
+        hasThin: Boolean(showThin),
+      };
+    } catch (error) {
+      mesh?.geometry.dispose();
+      throw error;
+    }
   });
-  if (mesh) mesh.userData.path = path;
-  return mesh;
 }
 
 // Printable M3-ish threaded thumb screw mesh (4 per STL) intended for test prints.

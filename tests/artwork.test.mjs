@@ -38,7 +38,7 @@ test('outlines retain thin strokes and holes while dropping opaque white backgro
   assert.equal(traceImageOutline(pixels(() => false, false)), null);
   assert.equal(sanitizeArtwork({ rows: ['110', '1'] }, preset), null);
   const artwork = sanitizeArtwork({ ...outline, width: 20 }, preset);
-  const relief = await buildArtwork(preset, [], artwork);
+  const { mesh: relief } = await buildArtwork(preset, [], artwork);
   const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
   const mesh = new THREE.Mesh(relief.geometry, material);
   const cast = x => new THREE.Raycaster(new THREE.Vector3(x, 32, 0), new THREE.Vector3(0, -1, 0)).intersectObject(mesh);
@@ -56,8 +56,8 @@ test('3MF artwork is a separate material-bearing component, with no relief acros
   const parts = [{ face: 'top', hole: 6, u: 0, v: 0 }];
   const body = await buildShell(preset, DEFAULT_SETTINGS, parts);
   const lid = await buildLid(preset, DEFAULT_SETTINGS);
-  const relief = await buildArtwork(preset, parts, artwork);
-  assert.equal(await buildArtwork(preset, parts, { ...artwork, width: 2 }), null);
+  const { mesh: relief } = await buildArtwork(preset, parts, artwork);
+  assert.equal((await buildArtwork(preset, parts, { ...artwork, width: 2 })).clipped, true);
   const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
   const mesh = new THREE.Mesh(relief.geometry, material);
   const down = new THREE.Vector3(0, -1, 0);
@@ -75,5 +75,42 @@ test('3MF artwork is a separate material-bearing component, with no relief acros
   } finally {
     material.dispose();
     [body, lid, relief].forEach(mesh => mesh.geometry.dispose());
+  }
+});
+
+test('nozzle analysis marks a 0.3 mm stroke and can remove it from exported artwork', async () => {
+  const artwork = sanitizeArtwork({
+    outline: [
+      [100, 50, 1900, 50, 1900, 150, 100, 150],
+      [100, 230, 1900, 230, 1900, 260, 100, 260],
+    ],
+    maskWidth: 2000,
+    maskHeight: 400,
+    width: 20,
+    nozzle: 0.4,
+  }, preset);
+  const warning = await buildArtwork(preset, [], artwork, { preview: true });
+  const filtered = await buildArtwork(preset, [], { ...artwork, hideThin: true });
+  const fineNozzle = await buildArtwork(preset, [], { ...artwork, nozzle: 0.2, hideThin: true });
+  const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  const hit = (mesh, z) => new THREE.Raycaster(new THREE.Vector3(0, 32, z), new THREE.Vector3(0, -1, 0))
+    .intersectObject(new THREE.Mesh(mesh.geometry, material)).length > 0;
+  try {
+    assert.equal(warning.hasThin, true);
+    assert.ok(warning.thinPath);
+    assert.equal(hit(warning.thinMesh, 0.45), true);
+    assert.equal(hit(warning.thinMesh, -1), false);
+    assert.equal(hit(warning.mesh, 0.45), true);
+    assert.equal(hit(filtered.mesh, 0.45), false);
+    assert.equal(hit(filtered.mesh, -1), true);
+    assert.equal(hit(fineNozzle.mesh, 0.45), true);
+    const onlyThin = { ...artwork, outline: [artwork.outline[1]], hideThin: true };
+    const result = await buildArtwork(preset, [], onlyThin, { preview: true });
+    assert.equal(result.mesh, null);
+    assert.equal(result.hasThin, true);
+    assert.equal(result.thinPath, '');
+  } finally {
+    material.dispose();
+    [warning.mesh, warning.thinMesh, filtered.mesh, fineNozzle.mesh].forEach(mesh => mesh.geometry.dispose());
   }
 });

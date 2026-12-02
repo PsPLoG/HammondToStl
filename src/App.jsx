@@ -21,7 +21,7 @@ import { makePartReference, partBoardCollisions } from './partModels.js';
 import { CAD_CATALOG, loadCatalogCad, loadLocalCad, makeMountedCadPart, checkImportedCadBoards } from './externalCad.js';
 import { JACK_VARIANTS, jackVariant, setJackVariant } from './jackVariants.js';
 import { previewAssemblyMatrix } from './previewTransforms.js';
-import { fitArtwork, readArtwork, sanitizeArtwork } from './artwork.js';
+import { ARTWORK_NOZZLES, artworkHeight, fitArtwork, readArtwork, sanitizeArtwork } from './artwork.js';
 import { faceScreenPoint, faceModelPoint, faceScreenClearances, lidDatumHeight, lidDatumScreenY } from './faceReference.js';
 import './styles.css';
 
@@ -102,10 +102,11 @@ function SegmentedTabs({ items, value, onChange, dense = false }) {
   </div>;
 }
 
-function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, showGuides, boards, selectedBoardId, onBoardSelect, onBoardMove, artwork, artworkPath }) {
+function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, showGuides, boards, selectedBoardId, onBoardSelect, onBoardMove, artwork, artworkPreview, onArtworkMove }) {
   const svgRef = useRef(null);
   const dragging = useRef(null);
   const [snaps, setSnaps] = useState(null);
+  const [artworkDrag, setArtworkDrag] = useState(null);
   const d = faceSize(settings.enclosure, face);
   const flipped = !!settings.flipPreview;
   const preset = getPreset(settings.enclosure);
@@ -154,10 +155,26 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     dragging.current = { kind: 'board', id: board.id, offU: board.x - raw.u, offV: board.z - raw.v };
     svgRef.current?.setPointerCapture(e.pointerId);
   };
+  const startArtworkDrag = e => {
+    if (e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    const p = toLocal(e);
+    const raw = modelCoords(p.u, p.v);
+    dragging.current = { kind: 'artwork', offU: artwork.u - raw.u, offV: artwork.v - raw.v };
+    svgRef.current?.setPointerCapture(e.pointerId);
+  };
   const updateDrag = e => {
     if (!dragging.current) return;
     const screenPoint = toLocal(e);
     const p = modelCoords(screenPoint.u, screenPoint.v);
+    if (dragging.current.kind === 'artwork') {
+      const { offU, offV } = dragging.current;
+      const { u, v } = fitArtwork({ ...artwork, u: round1(p.u + offU), v: round1(p.v + offV) }, preset);
+      const position = { u, v };
+      dragging.current.position = position;
+      setArtworkDrag(position);
+      return;
+    }
     if (dragging.current.kind === 'board') {
       const board = boards.find(b => b.id === dragging.current.id);
       if (!board) return;
@@ -172,7 +189,24 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     setSnaps({ u: moved.snappedU === null ? null : screen(moved.snappedU, moved.v).u, v: moved.snappedV === null ? null : screen(moved.u, moved.snappedV).v });
     onMove(dragging.current.id, { u: moved.u, v: moved.v });
   };
-  const endDrag = () => { dragging.current = null; setSnaps(null); };
+  const endDrag = event => {
+    const drag = dragging.current;
+    dragging.current = null;
+    if (drag?.kind === 'artwork') {
+      if (event.type === 'pointerup' && drag.position) onArtworkMove(drag.position);
+      setArtworkDrag(null);
+    }
+    setSnaps(null);
+  };
+  const moveArtworkWithKey = event => {
+    const move = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+    if (!move) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const step = event.shiftKey ? 5 : 0.5;
+    const { u, v } = modelCoords(move[0] * step, move[1] * step);
+    onArtworkMove({ u: artwork.u + u, v: artwork.v + v });
+  };
   const e = focused ? faceScreenClearances(focused, d, flipped) : null;
   const neighbor = focused ? nearestNeighbor(focused, parts) : null;
   const textSize = clamp(Math.min(d.width, d.height) * 0.105, 2.9, 4.2);
@@ -194,8 +228,17 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
         <g clipPath={`url(#${defId}-clip)`}>
           <rect x={-d.width/2} y={-d.height/2} width={d.width} height={d.height} fill={`url(#${defId}-grid)`} />
           {grid}
-          {face === 'top' && artworkPath && <path aria-label="상판 이미지" d={artworkPath} fill={artwork.color} fillRule="evenodd"
-            transform={flipped ? 'scale(1 -1)' : undefined} pointerEvents="none" />}
+          {face === 'top' && artwork && <g transform={flipped ? 'scale(1 -1)' : undefined}>
+            <g transform={artworkDrag ? `translate(${artworkDrag.u - artwork.u} ${artworkDrag.v - artwork.v})` : undefined}>
+              <rect className="artwork-drag-frame" x={artwork.u - artwork.width / 2} y={artwork.v - artworkHeight(artwork) / 2}
+                width={artwork.width} height={artworkHeight(artwork)} tabIndex={0} role="button" aria-label="상판 이미지 위치 이동"
+                onPointerDown={startArtworkDrag} onKeyDown={moveArtworkWithKey}>
+                <title>드래그 또는 방향키로 이미지 이동</title>
+              </rect>
+              {artworkPreview?.path && <path aria-label="상판 이미지" d={artworkPreview.path} fill={artwork.color} fillRule="evenodd" pointerEvents="none" />}
+              {artworkPreview?.thinPath && <path aria-label="노즐보다 가는 영역" d={artworkPreview.thinPath} fill="#d32232" fillRule="evenodd" pointerEvents="none" />}
+            </g>
+          </g>}
           {face === 'top' && boards.map(board => {
             const shown = screen(board.x, board.z);
             return <g key={board.id} className="pcb-footprint" role="button" aria-label={board.name + ' 위치 이동'}
@@ -365,8 +408,11 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
       <meshStandardMaterial color={board.id === selectedBoardId ? '#6bdfaa' : '#27946f'}
         roughness={.6} metalness={.12} transparent opacity={.94} side={THREE.DoubleSide} />
     </mesh>)}
-    {model.relief && artwork && <mesh name="panel-artwork" geometry={model.relief.geometry}>
+    {model.artwork?.mesh && artwork && <mesh name="panel-artwork" geometry={model.artwork.mesh.geometry}>
       <meshStandardMaterial color={artwork.color} roughness={0.7} flatShading />
+    </mesh>}
+    {model.artwork?.thinMesh && artwork && <mesh name="artwork-width-warning" geometry={model.artwork.thinMesh.geometry}>
+      <meshBasicMaterial color="#d32232" />
     </mesh>}
     {showParts && parts.map(part => <MountedPart key={part.id} part={part} preset={preset} wall={settings.wall} asset={cadAssets[part.id]} />)}
     {showCornerFill && <CornerFillOverlay preset={preset} settings={settings} />}
@@ -767,6 +813,7 @@ export default function App() {
       setArtwork(previous => previous ? fitArtwork({
         ...next, width: previous.width, u: previous.u, v: previous.v,
         relief: previous.relief, color: previous.color,
+        nozzle: previous.nozzle, hideThin: previous.hideThin,
       }, preset) : next);
       setActiveFace('top');
       notify('상판 이미지를 추가했습니다.');
@@ -774,7 +821,8 @@ export default function App() {
       if (request === artworkRequest.current) notify(error.message, 'error');
     }
   };
-  const replaceArtwork = patch => setArtwork(fitArtwork({ ...artwork, ...patch }, preset));
+  const replaceArtwork = patch => setArtwork(previous => previous &&
+    fitArtwork({ ...fitArtwork(previous, preset), ...patch }, preset));
   const removeArtwork = () => {
     ++artworkRequest.current;
     setArtwork(null);
@@ -788,7 +836,7 @@ export default function App() {
 
   const artworkKey = useMemo(() => artwork && JSON.stringify([
     artwork.rows, artwork.outline, artwork.maskWidth, artwork.maskHeight,
-    artwork.u, artwork.v, artwork.width, artwork.relief,
+    artwork.u, artwork.v, artwork.width, artwork.relief, artwork.nozzle, artwork.hideThin,
   ]), [artwork]);
   const modelKey = useMemo(() => JSON.stringify({
     enclosure: settings.enclosure, closure: settings.closure,
@@ -801,21 +849,22 @@ export default function App() {
     let canceled = false;
     setComputing(true);
     const timeout = setTimeout(async () => {
-      let shell = null, lid = null, relief = null;
+      let shell = null, lid = null, graphic = null;
       try {
         shell = await buildShell(preset, settings, parts);
         lid = await buildLid(preset, settings);
-        if (artwork) relief = await buildArtwork(preset, parts, artwork);
+        if (artwork) graphic = await buildArtwork(preset, parts, artwork, { preview: true });
         if (canceled) {
-          shell.geometry.dispose(); lid.geometry.dispose(); relief?.geometry.dispose();
+          shell.geometry.dispose(); lid.geometry.dispose();
+          graphic?.mesh?.geometry.dispose(); graphic?.thinMesh?.geometry.dispose();
         } else {
-          setModel({ shell, lid, relief, key: modelKey, error: null });
+          setModel({ shell, lid, artwork: graphic, key: modelKey, error: null });
           setComputing(false);
         }
       } catch (e) {
         if (shell) shell.geometry.dispose();
         if (lid) lid.geometry.dispose();
-        relief?.geometry.dispose();
+        graphic?.mesh?.geometry.dispose(); graphic?.thinMesh?.geometry.dispose();
         if (!canceled) {
           setModel({ key: modelKey, shell: null, lid: null, error: e.message });
           setComputing(false);
@@ -828,7 +877,8 @@ export default function App() {
   useEffect(() => () => {
     model?.shell?.geometry.dispose();
     model?.lid?.geometry.dispose();
-    model?.relief?.geometry.dispose();
+    model?.artwork?.mesh?.geometry.dispose();
+    model?.artwork?.thinMesh?.geometry.dispose();
   }, [model]);
 
   const updatePart = (id, patch) => setParts(list => list.map(p => p.id === id ? { ...p, ...patch } : p));
@@ -941,12 +991,14 @@ export default function App() {
         shell = await buildShell(preset, settings, parts);
         lid = await buildLid(preset, settings);
         if (artwork) {
-          relief = await buildArtwork(preset, parts, artwork);
-          if (!relief) throw new Error('이미지가 모두 잘렸습니다. 상판에서 이미지 위치나 너비를 바꿔 주세요.');
+          const graphic = await buildArtwork(preset, parts, artwork);
+          if (graphic.clipped) throw new Error('이미지가 모두 잘렸습니다. 상판에서 이미지 위치나 너비를 바꿔 주세요.');
+          relief = graphic.mesh;
         }
         export3MF(shell, lid, 'pedalform_' + settings.enclosure, relief, artwork?.color);
-        notify(artwork ? '3MF를 다운로드했습니다. Bambu Studio에서 Artwork 파트의 필라멘트를 지정하세요.' :
-          'Bambu Studio용 3MF를 다운로드했습니다.', 'success');
+        notify(relief ? '3MF를 다운로드했습니다. Bambu Studio에서 Artwork 파트의 필라멘트를 지정하세요.' :
+          artwork ? '3MF를 다운로드했습니다. 노즐 기준보다 가는 이미지 전체를 제외했습니다.' :
+            'Bambu Studio용 3MF를 다운로드했습니다.', 'success');
       } catch (error) {
         notify('3MF 오류: ' + error.message, 'error');
       } finally {
@@ -956,6 +1008,7 @@ export default function App() {
     }, 50);
   };
   const currentParts = parts.filter(p => p.face === activeFace);
+  const artworkPreview = model?.key === modelKey ? model.artwork : null;
   useEffect(() => {
     const onKey = e => {
       if ((!selectedId && !selectedBoardId) || e.altKey || e.metaKey || e.ctrlKey) return;
@@ -1023,7 +1076,7 @@ export default function App() {
               <button onClick={() => artworkInput.current?.click()}><ImagePlus size={16} />{artwork ? '이미지 교체' : '이미지 추가'}</button>
               <button className={`guides-toggle ${settings.showDimensions ? 'active' : ''}`} onClick={() => setSettings(s => ({ ...s, showDimensions: !s.showDimensions }))} title="거리 가이드 표시 전환">{settings.showDimensions ? <Eye size={16} /> : <EyeOff size={16} />}</button>
             </div>
-            <FaceDiagram settings={settings} parts={parts} face={activeFace} selectedId={selectedId} onSelect={selectPart} onMove={updatePart} showGuides={settings.showDimensions} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} onBoardMove={dragBoard} artwork={artwork} artworkPath={model?.key === modelKey ? model.relief?.userData.path : null} />
+            <FaceDiagram settings={settings} parts={parts} face={activeFace} selectedId={selectedId} onSelect={selectPart} onMove={updatePart} showGuides={settings.showDimensions} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} onBoardMove={dragBoard} artwork={artwork} artworkPreview={artworkPreview} onArtworkMove={replaceArtwork} />
             <div className="panel-footnote"><span>{FACE_LABELS[activeFace]} / {currentParts.length}개 부품</span><span className="mono">{faceSize(settings.enclosure, activeFace).width.toFixed(1)} × {faceSize(settings.enclosure, activeFace).height.toFixed(1)} mm</span></div>
           </section>
           <section className="model-panel">
@@ -1041,10 +1094,17 @@ export default function App() {
             <NumberField label="이미지 중심 Z" value={round1(artwork.v)} onCommit={v => replaceArtwork({ v })} />
             <NumberField label="양각 높이" value={artwork.relief} min={0.2} max={2} onCommit={relief => replaceArtwork({ relief })} />
             <label className="artwork-color">이미지 색상 <input type="color" value={artwork.color} onChange={event => replaceArtwork({ color: event.target.value })} /></label>
+            <label className="artwork-nozzle">노즐 지름 <select value={artwork.nozzle} onChange={event => replaceArtwork({ nozzle: Number(event.target.value) })}>
+              {ARTWORK_NOZZLES.map(diameter => <option key={diameter} value={diameter}>{diameter} mm</option>)}
+            </select></label>
           </div>
-          <p>{model?.key === modelKey && !model.error && !model.relief ?
-            '상판에 남은 이미지가 없습니다. 이미지 위치나 너비를 바꿔 주세요.' :
-            '이미지는 3MF에 별도 양각 파트로 저장됩니다. STL은 케이스 형상만 내보냅니다.'}</p>
+          <label className="artwork-filter"><input type="checkbox" checked={artwork.hideThin}
+            onChange={event => replaceArtwork({ hideThin: event.target.checked })} /> 가는 영역을 미리보기와 3MF에서 제외</label>
+          <p>2D 상판에서 이미지를 드래그하거나 중심 좌표를 입력해 배치할 수 있습니다.</p>
+          {artworkPreview?.clipped && <p role="status">상판에 남은 이미지가 없습니다. 위치나 너비를 바꿔 주세요.</p>}
+          {artworkPreview?.hasThin && <p className="artwork-width-warning" role="status">{artwork.hideThin ?
+            '선택한 노즐 기준으로 가는 영역을 제외했습니다.' :
+            '빨간색은 선택한 노즐로 출력이 어려운 영역입니다.'}</p>}
         </section>}
         <div className="bottom-cards">
           <div className="info-card"><div className="info-card-icon"><Settings2 size={18} /></div><div><span>PRINT PARAMETERS</span><strong>기본 출력 설정</strong><div className="parameter-inputs"><NumberField label="벽 두께" value={settings.wall} min={2} max={5} onCommit={wall => setSettings(s => ({ ...s, wall }))} /><NumberField label="하판 두께" value={settings.lidThickness} min={2.6} max={6} onCommit={lidThickness => setSettings(s => ({ ...s, lidThickness }))} /></div></div></div>

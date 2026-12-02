@@ -1,13 +1,23 @@
 import { ARTWORK_SAMPLE_SIZE, traceImageOutline, validImageOutline } from './artworkOutline.js';
 
 const DEFAULT_COLOR = '#e4aa48';
+export const ARTWORK_NOZZLES = [0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.8, 1];
+export const DEFAULT_ARTWORK_NOZZLE = 0.4;
 
 export function artworkColor(value) {
   return typeof value === 'string' && /^#[\da-f]{6}$/i.test(value) ? value : DEFAULT_COLOR;
 }
 
+function artworkAspect(artwork) {
+  return artwork.outline ? artwork.maskHeight / artwork.maskWidth : artwork.rows.length / artwork.rows[0].length;
+}
+
+export function artworkHeight(artwork) {
+  return artwork.width * artworkAspect(artwork);
+}
+
 export function fitArtwork(artwork, preset) {
-  const aspect = artwork.outline ? artwork.maskHeight / artwork.maskWidth : artwork.rows.length / artwork.rows[0].length;
+  const aspect = artworkAspect(artwork);
   const maxWidth = Math.min(preset.w - 2, (preset.l - 2) / aspect);
   const width = Math.min(maxWidth, Math.max(1, artwork.width));
   const limitX = (preset.w - width) / 2 - 1;
@@ -40,6 +50,8 @@ export function sanitizeArtwork(raw, preset) {
     v: Number(raw.v) || 0,
     relief: Math.min(2, Math.max(0.2, Number(raw.relief) || 0.6)),
     color: artworkColor(raw.color),
+    nozzle: ARTWORK_NOZZLES.includes(Number(raw.nozzle)) ? Number(raw.nozzle) : DEFAULT_ARTWORK_NOZZLE,
+    hideThin: raw.hideThin === true,
   }, preset);
 }
 
