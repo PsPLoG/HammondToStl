@@ -245,7 +245,6 @@ export function buildArtwork(preset, parts, artwork, { preview = false } = {}) {
         mesh,
         path: preview && mesh ? sectionPath(section) : '',
         thinPath: warning ? sectionPath(thin) : '',
-        thinMesh: warning ? extrudeAt(thin, 0.015, preset.h + artwork.relief) : null,
         hasThin: Boolean(warning),
         removed,
         thickened,

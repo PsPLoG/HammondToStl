@@ -199,6 +199,8 @@ tests/
 
 **3MF 다운로드**는 이미지를 본체의 `Artwork` 파트로 그룹화합니다. Bambu Studio의 오브젝트 목록에서 `Artwork`에 별도 필라멘트를 지정할 수 있습니다. 이미지는 프로젝트 JSON에 저장되며, STL은 케이스 형상을 내보냅니다.
 
+자동 굵기 보정 중에는 2D에서 빨간 경고를 확인하고 3D에서 출력 형상을 그대로 볼 수 있습니다. **3D에도 가는 영역 표시**를 켜면 양각 표면에 같은 경고가 표시됩니다.
+
 
 ### Public CAD reference models and collision warnings
 - The 5 mm LED preview uses the **actual indexed mesh** converted from KiCad's `LED_D5.0mm.wrl` (not a box/cylinder placeholder), bundled at `public/cad/kicad/` and converted to `src/cad/kicadLed5mm.json`.

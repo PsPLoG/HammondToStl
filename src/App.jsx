@@ -361,7 +361,33 @@ function MountedPart({ part, preset, wall, asset }) {
   </group>;
 }
 
-function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, onFace, boards, selectedBoardId, onBoardSelect, showCornerFill, showParts, cadAssets, artwork }) {
+function ArtworkWarning({ path, thinPath, preset, height }) {
+  const texture = useMemo(() => {
+    // Rasterize the same planar warning as the editor. Tiny disconnected
+    // slivers can produce long triangles when extruded as a solid overlay.
+    const canvas = document.createElement('canvas');
+    const scale = 2048 / Math.max(preset.w, preset.l);
+    canvas.width = Math.ceil(preset.w * scale);
+    canvas.height = Math.ceil(preset.l * scale);
+    const context = canvas.getContext('2d');
+    if (!context) return null;
+    context.setTransform(canvas.width / preset.w, 0, 0, canvas.height / preset.l, canvas.width / 2, canvas.height / 2);
+    context.clip(new Path2D(path), 'evenodd');
+    context.fillStyle = '#d32232';
+    context.fill(new Path2D(thinPath), 'evenodd');
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    return map;
+  }, [path, thinPath, preset]);
+  useEffect(() => () => texture?.dispose(), [texture]);
+  if (!texture) return null;
+  return <mesh name="artwork-width-warning" position={[0, height + 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+    <planeGeometry args={[preset.w, preset.l]} />
+    <meshBasicMaterial map={texture} transparent alphaTest={0.03} depthWrite={false} toneMapped={false} />
+  </mesh>;
+}
+
+function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, onFace, boards, selectedBoardId, onBoardSelect, showCornerFill, showParts, cadAssets, artwork, showArtworkWarning }) {
   const artworkGeometry = model?.artwork?.mesh?.geometry;
   const smoothArtwork = useMemo(() => artworkGeometry && toCreasedNormals(artworkGeometry, Math.PI / 3), [artworkGeometry]);
   useEffect(() => () => smoothArtwork?.dispose(), [smoothArtwork]);
@@ -415,9 +441,8 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
     {smoothArtwork && artwork && <mesh name="panel-artwork" geometry={smoothArtwork}>
       <meshStandardMaterial color={artwork.color} roughness={0.7} />
     </mesh>}
-    {model.artwork?.thinMesh && artwork && <mesh name="artwork-width-warning" geometry={model.artwork.thinMesh.geometry}>
-      <meshBasicMaterial color="#d32232" />
-    </mesh>}
+    {showArtworkWarning && model.artwork?.thinPath && artwork &&
+      <ArtworkWarning path={model.artwork.path} thinPath={model.artwork.thinPath} preset={preset} height={preset.h + artwork.relief} />}
     {showParts && parts.map(part => <MountedPart key={part.id} part={part} preset={preset} wall={settings.wall} asset={cadAssets[part.id]} />)}
     {showCornerFill && <CornerFillOverlay preset={preset} settings={settings} />}
     {highlights}
@@ -427,7 +452,7 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
   </>;
 }
 
-function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, onFace, computing, boards, selectedBoardId, onBoardSelect, cadAssets, onToggleXray, artwork }) {
+function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, onFace, computing, boards, selectedBoardId, onBoardSelect, cadAssets, onToggleXray, artwork, showArtworkWarning }) {
   const [cameraKey, setCameraKey] = useState(0);
   const [wire, setWire] = useState(false);
   const [showCornerFill, setShowCornerFill] = useState(false);
@@ -453,7 +478,7 @@ function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, on
         <directionalLight position={[-100, 50, -80]} intensity={0.9} />
         <group name="enclosure-assembly" matrix={assemblyMatrix} matrixAutoUpdate={false}
           onUpdate={assembly => assembly.updateMatrixWorld(true)}>
-          <VisibleModel model={model} preset={preset} settings={settings} parts={parts} selectedId={selectedId} onSelect={onSelect} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={onBoardSelect} showCornerFill={showCornerFill} showParts={showParts} cadAssets={cadAssets} artwork={artwork} />
+          <VisibleModel model={model} preset={preset} settings={settings} parts={parts} selectedId={selectedId} onSelect={onSelect} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={onBoardSelect} showCornerFill={showCornerFill} showParts={showParts} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={showArtworkWarning} />
           {wire && model?.shell && <mesh geometry={model.shell.geometry}>
             <meshBasicMaterial color="#487779" wireframe transparent opacity={0.22} depthTest={false} />
           </mesh>}
@@ -708,6 +733,7 @@ export default function App() {
   const [parts, setParts] = useState(() => initial?.parts ?? DEFAULT_PARTS.map(p => ({ ...p })));
   const [boards, setBoards] = useState(() => initial?.boards ?? []);
   const [artworkDraft, setArtwork] = useState(() => initial?.artwork ?? null);
+  const [showThickenWarning, setShowThickenWarning] = useState(false);
   const artworkInput = useRef(null);
   const artworkRequest = useRef(0);
   const [cadAssets, setCadAssets] = useState({});
@@ -860,7 +886,7 @@ export default function App() {
         if (artwork) graphic = await buildArtwork(preset, parts, artwork, { preview: true });
         if (canceled) {
           shell.geometry.dispose(); lid.geometry.dispose();
-          graphic?.mesh?.geometry.dispose(); graphic?.thinMesh?.geometry.dispose();
+          graphic?.mesh?.geometry.dispose();
         } else {
           setModel({ shell, lid, artwork: graphic, key: modelKey, error: null });
           setComputing(false);
@@ -868,7 +894,7 @@ export default function App() {
       } catch (e) {
         if (shell) shell.geometry.dispose();
         if (lid) lid.geometry.dispose();
-        graphic?.mesh?.geometry.dispose(); graphic?.thinMesh?.geometry.dispose();
+        graphic?.mesh?.geometry.dispose();
         if (!canceled) {
           setModel({ key: modelKey, shell: null, lid: null, error: e.message });
           setComputing(false);
@@ -882,7 +908,6 @@ export default function App() {
     model?.shell?.geometry.dispose();
     model?.lid?.geometry.dispose();
     model?.artwork?.mesh?.geometry.dispose();
-    model?.artwork?.thinMesh?.geometry.dispose();
   }, [model]);
 
   const updatePart = (id, patch) => setParts(list => list.map(p => p.id === id ? { ...p, ...patch } : p));
@@ -1086,7 +1111,7 @@ export default function App() {
           <section className="model-panel">
             <div className="panel-top"><div><span className="panel-index">B / 3D PREVIEW</span><h2>실시간 3D 모델</h2></div><div className="panel-top-icon"><Box size={18} /></div></div>
             <div className="model-toolbar"><button onClick={() => setSettings(s => ({ ...s, showLid: !s.showLid }))} className={settings.showLid ? 'active' : ''}>{settings.showLid ? <Eye size={15} /> : <EyeOff size={15} />} 하판</button><button disabled={!settings.showLid} onClick={() => setSettings(s => ({ ...s, exploded: !s.exploded }))} className={settings.exploded ? 'active' : ''}><Layers3 size={15} /> 분해도</button><button onClick={() => setSettings(s => ({ ...s, xray: !s.xray }))} className={settings.xray ? 'active' : ''}><Eye size={15} /> 내부 보기</button><button type="button" title="케이스 전체를 180° 뒤집어 하판이 위로 오도록 표시합니다 (STL/3MF에는 영향 없음)" aria-pressed={!!settings.flipPreview} onClick={() => setSettings(s => ({ ...s, flipPreview: !s.flipPreview }))} className={settings.flipPreview ? 'active' : ''}><RotateCcw size={15} /> {settings.flipPreview ? '원위치' : '하판 위로'}</button><div className="model-toolbar-hint">ORBIT / ZOOM</div></div>
-            <ModelPreview model={model} computing={computing || model?.key !== modelKey} settings={settings} preset={preset} parts={parts} selectedId={selectedId} onSelect={selectPart} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} cadAssets={cadAssets} artwork={artwork} onToggleXray={() => setSettings(previous => ({...previous, xray: !previous.xray}))} />
+            <ModelPreview model={model} computing={computing || model?.key !== modelKey} settings={settings} preset={preset} parts={parts} selectedId={selectedId} onSelect={selectPart} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={artwork?.thinMode === 'warn' || showThickenWarning} onToggleXray={() => setSettings(previous => ({...previous, xray: !previous.xray}))} />
             <div className="panel-footnote"><span>CSG / 실제 관통 홀 반영</span><span className="mono">MM · STL READY</span></div>
           </section>
         </div>
@@ -1112,8 +1137,12 @@ export default function App() {
           {artworkPreview?.removed && <p role="status">선택한 노즐 기준으로 가는 영역을 미리보기와 3MF에서 제외합니다.</p>}
           {artworkPreview?.thickened && <p role="status">가는 영역을 굵게 보정했습니다. 3MF에도 적용됩니다.</p>}
           {artworkPreview?.hasThin && <p className="artwork-width-warning" role="status">{artwork.thinMode === 'thicken' ?
-            '빨간색은 보정 후에도 선택한 노즐 기준보다 가는 영역입니다.' :
+            '2D의 빨간색은 보정 후에도 노즐 기준보다 가는 영역입니다.' :
             '빨간색은 선택한 노즐로 출력이 어려운 영역입니다.'}</p>}
+          {artworkPreview?.hasThin && artwork.thinMode === 'thicken' && <label className="artwork-warning-toggle">
+            <input type="checkbox" checked={showThickenWarning} onChange={event => setShowThickenWarning(event.target.checked)} />
+            3D에도 가는 영역 표시
+          </label>}
         </section>}
         <div className="bottom-cards">
           <div className="info-card"><div className="info-card-icon"><Settings2 size={18} /></div><div><span>PRINT PARAMETERS</span><strong>기본 출력 설정</strong><div className="parameter-inputs"><NumberField label="벽 두께" value={settings.wall} min={2} max={5} onCommit={wall => setSettings(s => ({ ...s, wall }))} /><NumberField label="하판 두께" value={settings.lidThickness} min={2.6} max={6} onCommit={lidThickness => setSettings(s => ({ ...s, lidThickness }))} /></div></div></div>

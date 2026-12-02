@@ -109,8 +109,6 @@ test('nozzle analysis marks a 0.3 mm stroke and can remove it from exported artw
   try {
     assert.equal(warning.hasThin, true);
     assert.ok(warning.thinPath);
-    assert.equal(hit(warning.thinMesh, 0.45), true);
-    assert.equal(hit(warning.thinMesh, -1), false);
     assert.equal(hit(warning.mesh, 0.45), true);
     assert.equal(hit(filtered.mesh, 0.45), false);
     assert.equal(hit(filtered.mesh, -1), true);
@@ -122,7 +120,7 @@ test('nozzle analysis marks a 0.3 mm stroke and can remove it from exported artw
     assert.equal(result.thinPath, '');
   } finally {
     material.dispose();
-    [warning.mesh, warning.thinMesh, filtered.mesh, fineNozzle.mesh].forEach(mesh => mesh.geometry.dispose());
+    [warning.mesh, filtered.mesh, fineNozzle.mesh].forEach(mesh => mesh.geometry.dispose());
   }
 });
 
@@ -152,7 +150,7 @@ test('auto-thicken preserves the stroke, clears drilled holes, and uses the same
     assert.deepEqual(drawing.mesh.geometry.index.array, exported.mesh.geometry.index.array);
   } finally {
     material.dispose();
-    [drawing.mesh, drawing.thinMesh, exported.mesh].forEach(mesh => mesh?.geometry.dispose());
+    [drawing.mesh, exported.mesh].forEach(mesh => mesh.geometry.dispose());
   }
 });
 
@@ -180,7 +178,7 @@ test('auto-thicken keeps close parallel strokes and the channel in a connected s
           assert.ok(at(graphic.mesh, 9.9, -0.6) >= 2, 'the original U-shaped connection should remain');
         }
       } finally {
-        [graphic.mesh, graphic.thinMesh].forEach(mesh => mesh?.geometry.dispose());
+        graphic.mesh.geometry.dispose();
       }
     }
   } finally {
