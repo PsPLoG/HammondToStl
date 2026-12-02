@@ -4,7 +4,7 @@ import { OrbitControls, Html } from '@react-three/drei';
 import * as THREE from 'three';
 import {
   Box, BoxSelect, Check, ChevronDown, CircleHelp, Copy, Download, Eye, EyeOff,
-  FileDown, FileJson, Grip, Info, Layers3, Magnet, Maximize2, Minus, MousePointer2,
+  FileDown, FileJson, Grip, ImagePlus, Info, Layers3, Magnet, Maximize2, Minus, MousePointer2,
   MoveHorizontal, MoveVertical, Plus, RotateCcw, Save, Settings2, Trash2, Upload,
   WandSparkles, X, AlertTriangle, Crosshair, Ruler, CircleDot, CircleCheck,
 } from 'lucide-react';
@@ -13,14 +13,15 @@ import {
   mm, round1, clamp, faceSize, safePosition, moveWithSnap, layoutIssues,
   issueForPart, edgeDistances, nearestNeighbor, distribute, findOpenSpot, partWorld, assemblyIssues,
 } from './layout.js';
-import { buildShell, buildLid, modelToSTL, export3MF, downloadBlob, FASTENER_SPEC, makeCornerWebGeometry } from './geometry.js';
+import { buildShell, buildLid, buildArtwork, modelToSTL, export3MF, downloadBlob, FASTENER_SPEC, makeCornerWebGeometry } from './geometry.js';
 import { getFastenerLayout, getCornerWebs, interiorCompliance } from './fasteners.js';
 import { makePCB, sanitizePCB, movePCB, checkPCBLayout } from './pcb.js';
 import { applyKnobPreset } from './knobPresets.js';
 import { makePartReference, partBoardCollisions } from './partModels.js';
 import { CAD_CATALOG, loadCatalogCad, loadLocalCad, makeMountedCadPart, checkImportedCadBoards } from './externalCad.js';
 import { JACK_VARIANTS, jackVariant, setJackVariant } from './jackVariants.js';
-import { previewAssemblyTransform } from './previewTransforms.js';
+import { previewAssemblyMatrix } from './previewTransforms.js';
+import { fitArtwork, readArtwork, sanitizeArtwork } from './artwork.js';
 import { faceScreenPoint, faceModelPoint, faceScreenClearances, lidDatumHeight, lidDatumScreenY } from './faceReference.js';
 import './styles.css';
 
@@ -70,7 +71,7 @@ function sanitizeProject(json) {
     usedBoards.add(board.id);
     return board;
   });
-  return { settings: s, parts: p, boards };
+  return { settings: s, parts: p, boards, artwork: sanitizeArtwork(json.artwork, boardPreset) };
 }
 
 function NumberField({ label, value, onCommit, min = -999, max = 999, step = 0.1, suffix = 'mm', disabled = false }) {
@@ -101,7 +102,7 @@ function SegmentedTabs({ items, value, onChange, dense = false }) {
   </div>;
 }
 
-function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, showGuides, boards, selectedBoardId, onBoardSelect, onBoardMove }) {
+function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, showGuides, boards, selectedBoardId, onBoardSelect, onBoardMove, artwork, artworkPath }) {
   const svgRef = useRef(null);
   const dragging = useRef(null);
   const [snaps, setSnaps] = useState(null);
@@ -193,6 +194,8 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
         <g clipPath={`url(#${defId}-clip)`}>
           <rect x={-d.width/2} y={-d.height/2} width={d.width} height={d.height} fill={`url(#${defId}-grid)`} />
           {grid}
+          {face === 'top' && artworkPath && <path aria-label="상판 이미지" d={artworkPath} fill={artwork.color} fillRule="evenodd"
+            transform={flipped ? 'scale(1 -1)' : undefined} pointerEvents="none" />}
           {face === 'top' && boards.map(board => {
             const shown = screen(board.x, board.z);
             return <g key={board.id} className="pcb-footprint" role="button" aria-label={board.name + ' 위치 이동'}
@@ -294,13 +297,27 @@ function CornerFillOverlay({ preset, settings }) {
   </group>;
 }
 
-function PartModels({ parts, preset, wall, cadAssets }) {
-  const models = useMemo(() => parts.map(p => cadAssets[p.id] ? makeMountedCadPart(p, preset, wall, cadAssets[p.id]) : makePartReference(p,preset,wall)).filter(Boolean), [parts,preset,wall,cadAssets]);
-  useEffect(() => () => models.forEach(model => { if (!model.userData.linkedCad) model.traverse(node => { if(node.isMesh) node.geometry.dispose(); }); }), [models]);
-  return <group>{models.map((model,i) => <primitive key={i} object={model} />)}</group>;
+function MountedPart({ part, preset, wall, asset }) {
+  const mount = useMemo(() => {
+    const model = asset ? makeMountedCadPart(part, preset, wall, asset) : makePartReference(part, preset, wall);
+    return model && { position: model.position, quaternion: model.quaternion, children: [...model.children] };
+  }, [part, preset, wall, asset]);
+  useEffect(() => () => {
+    if (!mount || asset) return;
+    for (const child of mount.children) child.traverse(node => {
+      if (node.isMesh) {
+        node.geometry.dispose();
+        node.material.dispose();
+      }
+    });
+  }, [mount, asset]);
+  if (!mount) return null;
+  return <group name={`mounted-part:${part.id}`} position={mount.position} quaternion={mount.quaternion}>
+    {mount.children.map(child => <primitive key={child.uuid} object={child} />)}
+  </group>;
 }
 
-function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, onFace, boards, selectedBoardId, onBoardSelect, showCornerFill, showParts, cadAssets }) {
+function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, onFace, boards, selectedBoardId, onBoardSelect, showCornerFill, showParts, cadAssets, artwork }) {
   if (!model?.shell || !model?.lid) return null;
   const selected = parts.find(p => p.id === selectedId);
   const clickShell = e => {
@@ -335,7 +352,7 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
   });
   const label = selected ? partWorld(selected, preset, settings.wall, settings.wall / 2 + 6.5).position : null;
   return <>
-    <mesh geometry={model.shell.geometry} onClick={clickShell}>
+    <mesh name="enclosure-shell" geometry={model.shell.geometry} onClick={clickShell}>
       <meshStandardMaterial color="#8ca4a5" metalness={0.47} roughness={0.36} side={THREE.DoubleSide} flatShading
         transparent={!!settings.xray} opacity={settings.xray ? .24 : 1} depthWrite={!settings.xray} />
     </mesh>
@@ -348,7 +365,10 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
       <meshStandardMaterial color={board.id === selectedBoardId ? '#6bdfaa' : '#27946f'}
         roughness={.6} metalness={.12} transparent opacity={.94} side={THREE.DoubleSide} />
     </mesh>)}
-    {showParts && <PartModels parts={parts} preset={preset} wall={settings.wall} cadAssets={cadAssets} />}
+    {model.relief && artwork && <mesh name="panel-artwork" geometry={model.relief.geometry}>
+      <meshStandardMaterial color={artwork.color} roughness={0.7} flatShading />
+    </mesh>}
+    {showParts && parts.map(part => <MountedPart key={part.id} part={part} preset={preset} wall={settings.wall} asset={cadAssets[part.id]} />)}
     {showCornerFill && <CornerFillOverlay preset={preset} settings={settings} />}
     {highlights}
     {selected && label && <Html position={label} center zIndexRange={[10, 0]} style={{ pointerEvents: 'none' }}>
@@ -357,14 +377,14 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
   </>;
 }
 
-function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, onFace, computing, boards, selectedBoardId, onBoardSelect, cadAssets, onToggleXray }) {
+function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, onFace, computing, boards, selectedBoardId, onBoardSelect, cadAssets, onToggleXray, artwork }) {
   const [cameraKey, setCameraKey] = useState(0);
   const [wire, setWire] = useState(false);
   const [showCornerFill, setShowCornerFill] = useState(false);
   const [showParts, setShowParts] = useState(true);
   // Preview-only: rotate the whole assembly about its body midpoint.
   // The original CAD and STL/3MF export coordinate systems remain unchanged.
-  const flipTransform = previewAssemblyTransform(preset.h, !!settings.flipPreview);
+  const assemblyMatrix = useMemo(() => previewAssemblyMatrix(preset.h, settings.flipPreview), [preset.h, settings.flipPreview]);
   return <div className="preview-content">
     <div className="preview-floating"><span className="live-dot" />{computing ? 'UPDATING MESH' : model?.error ? 'MESH ERROR' : 'LIVE MODEL'}</div>
     <div className="preview-actions">
@@ -381,13 +401,12 @@ function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, on
         <ambientLight intensity={1.55} />
         <directionalLight position={[110, 170, 90]} intensity={2.4} />
         <directionalLight position={[-100, 50, -80]} intensity={0.9} />
-        <group position={flipTransform.pivot} rotation={flipTransform.rotation}>
-          <group position={flipTransform.origin}>
-            <VisibleModel model={model} preset={preset} settings={settings} parts={parts} selectedId={selectedId} onSelect={onSelect} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={onBoardSelect} showCornerFill={showCornerFill} showParts={showParts} cadAssets={cadAssets} />
-            {wire && model?.shell && <mesh geometry={model.shell.geometry}>
-              <meshBasicMaterial color="#487779" wireframe transparent opacity={0.22} depthTest={false} />
-            </mesh>}
-          </group>
+        <group name="enclosure-assembly" matrix={assemblyMatrix} matrixAutoUpdate={false}
+          onUpdate={assembly => assembly.updateMatrixWorld(true)}>
+          <VisibleModel model={model} preset={preset} settings={settings} parts={parts} selectedId={selectedId} onSelect={onSelect} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={onBoardSelect} showCornerFill={showCornerFill} showParts={showParts} cadAssets={cadAssets} artwork={artwork} />
+          {wire && model?.shell && <mesh geometry={model.shell.geometry}>
+            <meshBasicMaterial color="#487779" wireframe transparent opacity={0.22} depthTest={false} />
+          </mesh>}
         </group>
         <gridHelper args={[Math.max(200, preset.l * 2), 20, '#9db4b3', '#cedbd9']} position={[0, -21, 0]} />
         <OrbitControls makeDefault target={[0, preset.h / 2, 0]} enableDamping minDistance={50} maxDistance={470} maxPolarAngle={Math.PI * 0.88} />
@@ -634,10 +653,13 @@ function PCBInspector({ board, boards, preset, settings, onUpdate, onDelete, iss
 }
 
 export default function App() {
-  const initial = useRef(readLocalProject());
-  const [settings, setSettings] = useState(() => initial.current?.settings ?? { ...DEFAULT_SETTINGS });
-  const [parts, setParts] = useState(() => initial.current?.parts ?? DEFAULT_PARTS.map(p => ({ ...p })));
-  const [boards, setBoards] = useState(() => initial.current?.boards ?? []);
+  const [initial] = useState(readLocalProject);
+  const [settings, setSettings] = useState(() => initial?.settings ?? { ...DEFAULT_SETTINGS });
+  const [parts, setParts] = useState(() => initial?.parts ?? DEFAULT_PARTS.map(p => ({ ...p })));
+  const [boards, setBoards] = useState(() => initial?.boards ?? []);
+  const [artworkDraft, setArtwork] = useState(() => initial?.artwork ?? null);
+  const artworkInput = useRef(null);
+  const artworkRequest = useRef(0);
   const [cadAssets, setCadAssets] = useState({});
   const [cadLoading, setCadLoading] = useState({});
   const [cadErrors, setCadErrors] = useState({});
@@ -650,6 +672,7 @@ export default function App() {
   const [computing, setComputing] = useState(true);
   const fileRef = useRef(null);
   const preset = getPreset(settings.enclosure);
+  const artwork = useMemo(() => artworkDraft && fitArtwork(artworkDraft, preset), [artworkDraft, preset]);
   const pcbIssues = useMemo(() => checkPCBLayout(boards, preset, settings, getFastenerLayout(preset, settings)), [boards, preset, settings]);
   const referenceCollisions = useMemo(() => [
     ...partBoardCollisions(parts.filter(part => !cadAssets[part.id]), boards, preset, settings.wall),
@@ -733,35 +756,59 @@ export default function App() {
     }
   }, [parts]);
 
+  const addArtwork = async event => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    const request = ++artworkRequest.current;
+    try {
+      const next = await readArtwork(file, preset);
+      if (request !== artworkRequest.current) return;
+      setArtwork(next);
+      setActiveFace('top');
+      notify('상판 이미지를 추가했습니다.');
+    } catch (error) {
+      if (request === artworkRequest.current) notify(error.message, 'error');
+    }
+  };
+  const replaceArtwork = patch => setArtwork(fitArtwork({ ...artwork, ...patch }, preset));
+  const removeArtwork = () => {
+    ++artworkRequest.current;
+    setArtwork(null);
+  };
+
   // Keep edit operations entirely local; no project data goes to a server.
   useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 2, settings, parts, boards })); }
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 3, settings, parts, boards, artwork })); }
     catch { /* Browser may disallow local storage; JSON export still works. */ }
-  }, [settings, parts, boards]);
+  }, [settings, parts, boards, artwork]);
 
   const modelKey = useMemo(() => JSON.stringify({
     enclosure: settings.enclosure, closure: settings.closure,
     wall: settings.wall, lidThickness: settings.lidThickness,
     magnetDiameter: settings.magnetDiameter, magnetDepth: settings.magnetDepth,
     magnetTolerance: settings.magnetTolerance, parts,
-  }), [settings, parts]);
+    artwork: artwork && [artwork.rows, artwork.u, artwork.v, artwork.width, artwork.relief],
+  }), [settings, parts, artwork]);
   useEffect(() => {
     let canceled = false;
     setComputing(true);
     const timeout = setTimeout(async () => {
-      let shell = null; let lid = null;
+      let shell = null, lid = null, relief = null;
       try {
         shell = await buildShell(preset, settings, parts);
         lid = await buildLid(preset, settings);
+        if (artwork) relief = await buildArtwork(preset, parts, artwork);
         if (canceled) {
-          shell.geometry.dispose(); lid.geometry.dispose();
+          shell.geometry.dispose(); lid.geometry.dispose(); relief?.geometry.dispose();
         } else {
-          setModel({ shell, lid, key: modelKey, error: null });
+          setModel({ shell, lid, relief, key: modelKey, error: null });
           setComputing(false);
         }
       } catch (e) {
         if (shell) shell.geometry.dispose();
         if (lid) lid.geometry.dispose();
+        relief?.geometry.dispose();
         if (!canceled) {
           setModel({ key: modelKey, shell: null, lid: null, error: e.message });
           setComputing(false);
@@ -774,6 +821,7 @@ export default function App() {
   useEffect(() => () => {
     model?.shell?.geometry.dispose();
     model?.lid?.geometry.dispose();
+    model?.relief?.geometry.dispose();
   }, [model]);
 
   const updatePart = (id, patch) => setParts(list => list.map(p => p.id === id ? { ...p, ...patch } : p));
@@ -828,7 +876,7 @@ export default function App() {
     setParts(result.parts);
     notify(`${FACE_LABELS[activeFace]} · ${axis === 'u' ? '가로' : '세로'} 균등 간격 ${mm(result.gap)}`);
   };
-  const projectJson = () => JSON.stringify({ format: 'pedalform-enclosure', version: 2, settings, parts, boards }, null, 2);
+  const projectJson = () => JSON.stringify({ format: 'pedalform-enclosure', version: 3, settings, parts, boards, artwork }, null, 2);
   const saveJson = () => {
     downloadBlob(new Blob([projectJson()], { type: 'application/json;charset=utf-8' }), `pedalform_${settings.enclosure}_layout.json`);
     notify('프로젝트 JSON을 다운로드했습니다.');
@@ -838,6 +886,8 @@ export default function App() {
     if (!file) return;
     try {
       const json = sanitizeProject(JSON.parse(await file.text()));
+      ++artworkRequest.current;
+      setArtwork(json.artwork);
       setSettings(json.settings); setParts(json.parts); setBoards(json.boards); setActiveFace('top'); setSelectedId(null); setSelectedBoardId(null);
       notify('프로젝트를 불러왔습니다.');
     } catch {
@@ -850,6 +900,7 @@ export default function App() {
     setSettings({ ...DEFAULT_SETTINGS });
     setParts(DEFAULT_PARTS.map(p => ({ ...p })));
     setBoards([]); setSelectedBoardId(null);
+    removeArtwork();
     setActiveFace('top'); setSelectedId('foot-1');
     notify('기본 설계를 복원했습니다.');
   };
@@ -875,18 +926,27 @@ export default function App() {
     }, 50);
   };
   const exportBambu = () => {
-    if(issues.length){notify('간섭 오류를 먼저 해결해 주세요.','error');return;}
+    if (issues.length) { notify('간섭 오류를 먼저 해결해 주세요.', 'error'); return; }
     setBusy(true);
-    window.setTimeout(async ()=>{
-      let shell=null,lid=null;
+    window.setTimeout(async () => {
+      let shell = null, lid = null, relief = null;
       try {
-        shell=await buildShell(preset,settings,parts);
-        lid=await buildLid(preset,settings);
-        export3MF(shell,lid,'pedalform_'+settings.enclosure);
-        notify('Bambu Studio용 3MF를 다운로드했습니다. 색상은 Studio에서 지정하세요.','success');
-      }catch(e){notify('3MF 오류: '+e.message,'error');}
-      finally{shell?.geometry.dispose();lid?.geometry.dispose();setBusy(false);}
-    },50);
+        shell = await buildShell(preset, settings, parts);
+        lid = await buildLid(preset, settings);
+        if (artwork) {
+          relief = await buildArtwork(preset, parts, artwork);
+          if (!relief) throw new Error('이미지가 모두 잘렸습니다. 상판에서 이미지 위치나 너비를 바꿔 주세요.');
+        }
+        export3MF(shell, lid, 'pedalform_' + settings.enclosure, relief, artwork?.color);
+        notify(artwork ? '3MF를 다운로드했습니다. Bambu Studio에서 Artwork 파트의 필라멘트를 지정하세요.' :
+          'Bambu Studio용 3MF를 다운로드했습니다.', 'success');
+      } catch (error) {
+        notify('3MF 오류: ' + error.message, 'error');
+      } finally {
+        shell?.geometry.dispose(); lid?.geometry.dispose(); relief?.geometry.dispose();
+        setBusy(false);
+      }
+    }, 50);
   };
   const currentParts = parts.filter(p => p.face === activeFace);
   useEffect(() => {
@@ -952,18 +1012,33 @@ export default function App() {
               {FACES.map(f => <button key={f.id} onClick={() => onFace(f.id)} className={activeFace === f.id ? 'active' : ''}><span>{f.number}</span>{f.label}<b className={issues.some(i => parts.some(p => p.id === i.id && p.face === f.id)) ? 'has-issue' : ''}>{parts.filter(p => p.face === f.id).length}</b></button>)}
             </div>
             <div className="editor-tools"><span className="tool-label">AUTO LAYOUT</span><button onClick={() => autoSpace('u')} title="간섭 영역 기준 가로 균등 배치"><MoveHorizontal size={16} /> 가로 균등</button><button onClick={() => autoSpace('v')} title="간섭 영역 기준 세로 균등 배치"><MoveVertical size={16} /> 세로 균등</button>
+              <input type="file" ref={artworkInput} accept=".png,.jpg,.jpeg,.webp,.svg" aria-label="상판 이미지 파일" onChange={addArtwork} hidden />
+              <button onClick={() => artworkInput.current?.click()}><ImagePlus size={16} />{artwork ? '이미지 교체' : '이미지 추가'}</button>
               <button className={`guides-toggle ${settings.showDimensions ? 'active' : ''}`} onClick={() => setSettings(s => ({ ...s, showDimensions: !s.showDimensions }))} title="거리 가이드 표시 전환">{settings.showDimensions ? <Eye size={16} /> : <EyeOff size={16} />}</button>
             </div>
-            <FaceDiagram settings={settings} parts={parts} face={activeFace} selectedId={selectedId} onSelect={selectPart} onMove={updatePart} showGuides={settings.showDimensions} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} onBoardMove={dragBoard} />
+            <FaceDiagram settings={settings} parts={parts} face={activeFace} selectedId={selectedId} onSelect={selectPart} onMove={updatePart} showGuides={settings.showDimensions} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} onBoardMove={dragBoard} artwork={artwork} artworkPath={model?.key === modelKey ? model.relief?.userData.path : null} />
             <div className="panel-footnote"><span>{FACE_LABELS[activeFace]} / {currentParts.length}개 부품</span><span className="mono">{faceSize(settings.enclosure, activeFace).width.toFixed(1)} × {faceSize(settings.enclosure, activeFace).height.toFixed(1)} mm</span></div>
           </section>
           <section className="model-panel">
             <div className="panel-top"><div><span className="panel-index">B / 3D PREVIEW</span><h2>실시간 3D 모델</h2></div><div className="panel-top-icon"><Box size={18} /></div></div>
             <div className="model-toolbar"><button onClick={() => setSettings(s => ({ ...s, showLid: !s.showLid }))} className={settings.showLid ? 'active' : ''}>{settings.showLid ? <Eye size={15} /> : <EyeOff size={15} />} 하판</button><button disabled={!settings.showLid} onClick={() => setSettings(s => ({ ...s, exploded: !s.exploded }))} className={settings.exploded ? 'active' : ''}><Layers3 size={15} /> 분해도</button><button onClick={() => setSettings(s => ({ ...s, xray: !s.xray }))} className={settings.xray ? 'active' : ''}><Eye size={15} /> 내부 보기</button><button type="button" title="케이스 전체를 180° 뒤집어 하판이 위로 오도록 표시합니다 (STL/3MF에는 영향 없음)" aria-pressed={!!settings.flipPreview} onClick={() => setSettings(s => ({ ...s, flipPreview: !s.flipPreview }))} className={settings.flipPreview ? 'active' : ''}><RotateCcw size={15} /> {settings.flipPreview ? '원위치' : '하판 위로'}</button><div className="model-toolbar-hint">ORBIT / ZOOM</div></div>
-            <ModelPreview model={model} computing={computing || model?.key !== modelKey} settings={settings} preset={preset} parts={parts} selectedId={selectedId} onSelect={selectPart} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} cadAssets={cadAssets}  onToggleXray={() => setSettings(previous => ({...previous, xray: !previous.xray}))} />
+            <ModelPreview model={model} computing={computing || model?.key !== modelKey} settings={settings} preset={preset} parts={parts} selectedId={selectedId} onSelect={selectPart} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} cadAssets={cadAssets} artwork={artwork} onToggleXray={() => setSettings(previous => ({...previous, xray: !previous.xray}))} />
             <div className="panel-footnote"><span>CSG / 실제 관통 홀 반영</span><span className="mono">MM · STL READY</span></div>
           </section>
         </div>
+        {artwork && <section className="artwork-controls" aria-label="상판 이미지 설정">
+          <div className="artwork-heading"><strong>상판 이미지</strong><button type="button" onClick={removeArtwork}><Trash2 size={15} /> 이미지 삭제</button></div>
+          <div className="artwork-fields">
+            <NumberField label="이미지 너비" value={round1(artwork.width)} min={1} max={preset.w} onCommit={width => replaceArtwork({ width })} />
+            <NumberField label="이미지 중심 X" value={round1(artwork.u)} onCommit={u => replaceArtwork({ u })} />
+            <NumberField label="이미지 중심 Z" value={round1(artwork.v)} onCommit={v => replaceArtwork({ v })} />
+            <NumberField label="양각 높이" value={artwork.relief} min={0.2} max={2} onCommit={relief => replaceArtwork({ relief })} />
+            <label className="artwork-color">이미지 색상 <input type="color" value={artwork.color} onChange={event => replaceArtwork({ color: event.target.value })} /></label>
+          </div>
+          <p>{model?.key === modelKey && !model.error && !model.relief ?
+            '상판에 남은 이미지가 없습니다. 이미지 위치나 너비를 바꿔 주세요.' :
+            '이미지는 3MF에 별도 양각 파트로 저장됩니다. STL은 케이스 형상만 내보냅니다.'}</p>
+        </section>}
         <div className="bottom-cards">
           <div className="info-card"><div className="info-card-icon"><Settings2 size={18} /></div><div><span>PRINT PARAMETERS</span><strong>기본 출력 설정</strong><div className="parameter-inputs"><NumberField label="벽 두께" value={settings.wall} min={2} max={5} onCommit={wall => setSettings(s => ({ ...s, wall }))} /><NumberField label="하판 두께" value={settings.lidThickness} min={2.6} max={6} onCommit={lidThickness => setSettings(s => ({ ...s, lidThickness }))} /></div></div></div>
           <div className="info-card"><div className="info-card-icon"><Ruler size={18} /></div><div><span>SAFE SPACING</span><strong>간격 기준</strong><div className="parameter-inputs"><NumberField label="벽 여유" value={settings.edgeClearance} min={1.5} max={10} onCommit={edgeClearance => setSettings(s => ({ ...s, edgeClearance }))} /><NumberField label="부품 간격" value={settings.partGap} min={0} max={10} onCommit={partGap => setSettings(s => ({ ...s, partGap }))} /></div></div></div>

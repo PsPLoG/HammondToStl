@@ -108,6 +108,13 @@ button { -webkit-tap-highlight-color: transparent; }
 .editor-tools button { border:1px solid #dce6e4; border-radius:6px; background:#fff; min-height:29px; display:flex; gap:5px; align-items:center; padding:0 7px; color:#647b75; font-size:10px; white-space:nowrap; font-weight:650; }
 .editor-tools button:hover { background:#eff8f4; border-color:#90bdad; }
 .editor-tools .guides-toggle.active { color:#20816f; background:#eaf6ee; }
+.artwork-controls { margin-top:14px; padding:13px 16px; border:1px solid #dce6e4; border-radius:8px; background:#fff; }
+.artwork-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:13px; }
+.artwork-heading button { display:inline-flex; align-items:center; gap:5px; background:transparent; border:0; color:#8b4642; font-size:11px; }
+.artwork-fields { display:grid; grid-template-columns:repeat(auto-fit, minmax(108px, 1fr)); gap:10px; margin-top:10px; }
+.artwork-color { display:grid; align-content:start; gap:5px; font-size:11px; font-weight:650; color:#49615b; }
+.artwork-color input { width:100%; height:34px; padding:3px; border:1px solid #dce6e4; border-radius:6px; background:#fff; cursor:pointer; }
+.artwork-controls p { margin:10px 0 0; color:#526b64; font-size:11px; }
 .diagram-wrap { flex:1; min-height:0; display:flex; flex-direction:column; align-items:stretch; padding:12px 12px 0; background:linear-gradient(150deg,#f3f8f7,#eef5f4); }
 .diagram-intro { color:#7d9591; font-size:10px; display:flex; gap:7px; align-items:center; line-height:1.5; }
 .diagram-intro .shortcut { margin-left:auto; font:400 9px var(--mono); color:#9aacaa; }

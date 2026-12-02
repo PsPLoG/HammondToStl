@@ -1,10 +1,15 @@
-// All previews use original millimetre-based assembly coordinates (bottom Y=0,
-// top Y=height, lid just below Y=0). Flipping this parent assembly about the
-// body's Y midpoint puts the lid above the body without modifying exports.
-export function previewAssemblyTransform(height, flipped = false) {
-  return {
-    pivot: [0, height / 2, 0],
-    rotation: [flipped ? Math.PI : 0, 0, 0],
-    origin: [0, -height / 2, 0],
-  };
+import { Matrix4 } from 'three';
+
+// The lid and every mounted object share this rigid preview transform.
+export function previewAssemblyMatrix(height, flipped = false) {
+  const matrix = new Matrix4();
+  if (flipped) {
+    matrix.set(
+      1, 0, 0, 0,
+      0, -1, 0, height,
+      0, 0, -1, 0,
+      0, 0, 0, 1,
+    );
+  }
+  return matrix;
 }

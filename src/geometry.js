@@ -4,6 +4,7 @@ import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { strToU8, zipSync } from 'fflate';
 import { partWorld } from './layout.js';
 import { COMPACT_SCREW, getFastenerLayout, getCornerWebs } from './fasteners.js';
+import { artworkColor, artworkRuns } from './artwork.js';
 
 
 function roundedRectangle(w, l, radius) {
@@ -44,7 +45,7 @@ function solidKernel() {
 }
 
 async function buildSolidMesh(build) {
-  const { Manifold } = await solidKernel();
+  const { Manifold, CrossSection } = await solidKernel();
   const solids = [];
   const keep = solid => {
     solids.push(solid);
@@ -67,7 +68,8 @@ async function buildSolidMesh(build) {
     return place(Manifold.cylinder(depth, radius, radius, segments, true), position, [x - 90, y, z]);
   };
   try {
-    const solid = build({ Manifold, keep, place, extrude, cylinder });
+    const solid = build({ Manifold, CrossSection, keep, place, extrude, cylinder });
+    if (!solid) return null;
     const status = solid.status();
     if (status !== 'NoError' || solid.isEmpty()) {
       throw new Error('닫힌 솔리드 메시를 생성할 수 없습니다. (' + status + ')');
@@ -146,6 +148,29 @@ export function buildLid(preset, settings) {
       [x, -depth / 2 + (isScrew ? 0 : 0.3), z]));
     return keep(Manifold.difference([lid, ...bores]));
   });
+}
+
+export async function buildArtwork(preset, parts, artwork) {
+  let path;
+  const mesh = await buildSolidMesh(({ Manifold, CrossSection, keep, place }) => {
+    const contours = artworkRuns(artwork).map(({ x, y, width, height }) => [
+      [x, -y], [x, -y - height], [x + width, -y - height], [x + width, -y],
+    ]);
+    const mask = keep(CrossSection.ofPolygons(contours, 'NonZero'));
+    const outline = roundedRectangle(preset.w - 1, preset.l - 1, preset.radius - 0.5);
+    const panel = keep(CrossSection.ofPolygons([outline.getPoints(10).map(({ x, y }) => [x, y])], 'NonZero'));
+    const onPanel = keep(CrossSection.intersection(mask, panel));
+    const holes = parts.filter(part => part.face === 'top').map(part => {
+      const hole = keep(CrossSection.circle(part.hole / 2 + 0.4, 48));
+      return keep(hole.translate([part.u, -part.v]));
+    });
+    const relief = keep(CrossSection.difference([onPanel, ...holes]));
+    if (relief.isEmpty()) return null;
+    path = relief.toPolygons().map(polygon => 'M' + polygon.map(([x, y]) => `${x} ${-y}`).join('L') + 'Z').join('');
+    return place(Manifold.extrude(relief, artwork.relief), [0, preset.h, 0], [-90, 0, 0]);
+  });
+  if (mesh) mesh.userData.path = path;
+  return mesh;
 }
 
 // Printable M3-ish threaded thumb screw mesh (4 per STL) intended for test prints.
@@ -287,7 +312,7 @@ export const FASTENER_SPEC = {
   postRadius: COMPACT_SCREW.postRadius,
 };
 
-function meshXml(mesh, id, mat) {
+function meshXml(mesh, id, mat, name) {
   const { attributes: { position }, index } = mesh.geometry;
   const vertices = [];
   const triangles = [];
@@ -297,23 +322,31 @@ function meshXml(mesh, id, mat) {
   for (let i = 0; i < index.count; i += 3) {
     triangles.push('<triangle v1="'+index.getX(i)+'" v2="'+index.getX(i + 1)+'" v3="'+index.getX(i + 2)+'"/>');
   }
-  return '<object id="'+id+'" type="model" pid="1" pindex="'+mat+'"><mesh><vertices>'+vertices.join('')+'</vertices><triangles>'+triangles.join('')+'</triangles></mesh></object>';
+  return '<object id="'+id+'" type="model" name="'+name+'" pid="1" pindex="'+mat+'"><mesh><vertices>'+vertices.join('')+'</vertices><triangles>'+triangles.join('')+'</triangles></mesh></object>';
 }
 
-export function export3MF(shell, lid, prefix) {
+export function create3MFArchive(shell, lid, relief = null, color = null) {
   // Keep the actual assembly coordinates in the 3MF, unlike separate STL
   // files which are arranged independently for printing.
+  const artworkMaterial = relief ? '<base name="Artwork" displaycolor="' + artworkColor(color) + 'FF"/>' : '';
+  const artworkObjects = relief ? meshXml(relief, 4, 2, 'Artwork') +
+    '<object id="5" type="model" name="Enclosure with artwork"><components>' +
+    '<component objectid="2"/><component objectid="4"/></components></object>' : '';
   const model = '<?xml version="1.0" encoding="UTF-8"?>' +
     '<model unit="millimeter" xml:lang="ko-KR" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">' +
     '<metadata name="Title">PEDALFORM enclosure assembly</metadata><resources>' +
-    '<basematerials id="1"><base name="Enclosure" displaycolor="#8CA4A5FF"/><base name="Bottom lid" displaycolor="#6B888BFF"/></basematerials>' +
-    meshXml(shell,2,0)+meshXml(lid,3,1) +
-    '</resources><build><item objectid="2"/><item objectid="3"/></build></model>';
+    '<basematerials id="1"><base name="Enclosure" displaycolor="#8CA4A5FF"/><base name="Bottom lid" displaycolor="#6B888BFF"/>' + artworkMaterial + '</basematerials>' +
+    meshXml(shell, 2, 0, 'Enclosure') + meshXml(lid, 3, 1, 'Bottom lid') + artworkObjects +
+    '</resources><build><item objectid="' + (relief ? 5 : 2) + '"/><item objectid="3"/></build></model>';
   const files = {
     '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'),
     '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/></Relationships>'),
     '3D/3dmodel.model': strToU8(model),
   };
-  const archive = zipSync(files,{level:6});
+  return zipSync(files, { level: 6 });
+}
+
+export function export3MF(shell, lid, prefix, relief, color) {
+  const archive = create3MFArchive(shell, lid, relief, color);
   downloadBlob(new Blob([archive],{type:'model/3mf'}),prefix+'_Bambu_Studio.3mf');
 }
