@@ -13,7 +13,7 @@ import {
   mm, round1, clamp, faceSize, safePosition, moveWithSnap, layoutIssues,
   issueForPart, edgeDistances, nearestNeighbor, distribute, findOpenSpot, partWorld, assemblyIssues,
 } from './layout.js';
-import { buildShell, buildLid, modelToSTL, export3MF, trimForSTL, downloadBlob, FASTENER_SPEC, makeCornerWebGeometry } from './geometry.js';
+import { buildShell, buildLid, modelToSTL, export3MF, downloadBlob, FASTENER_SPEC, makeCornerWebGeometry } from './geometry.js';
 import { getFastenerLayout, getCornerWebs, interiorCompliance } from './fasteners.js';
 import { makePCB, sanitizePCB, movePCB, checkPCBLayout } from './pcb.js';
 import { applyKnobPreset } from './knobPresets.js';
@@ -301,9 +301,6 @@ function PartModels({ parts, preset, wall, cadAssets }) {
 }
 
 function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, onFace, boards, selectedBoardId, onBoardSelect, showCornerFill, showParts, cadAssets }) {
-  const cleanShell = useMemo(() => model?.shell ? trimForSTL(model.shell) : null, [model?.shell]);
-  const cleanLid = useMemo(() => model?.lid ? trimForSTL(model.lid) : null, [model?.lid]);
-  useEffect(() => () => { cleanShell?.geometry.dispose(); cleanLid?.geometry.dispose(); }, [cleanShell, cleanLid]);
   if (!model?.shell || !model?.lid) return null;
   const selected = parts.find(p => p.id === selectedId);
   const clickShell = e => {
@@ -338,12 +335,12 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
   });
   const label = selected ? partWorld(selected, preset, settings.wall, settings.wall / 2 + 6.5).position : null;
   return <>
-    <mesh geometry={cleanShell.geometry} onClick={clickShell}>
-      <meshStandardMaterial color="#8ca4a5" metalness={0.47} roughness={0.36} side={THREE.DoubleSide}
+    <mesh geometry={model.shell.geometry} onClick={clickShell}>
+      <meshStandardMaterial color="#8ca4a5" metalness={0.47} roughness={0.36} side={THREE.DoubleSide} flatShading
         transparent={!!settings.xray} opacity={settings.xray ? .24 : 1} depthWrite={!settings.xray} />
     </mesh>
-    {settings.showLid && <mesh geometry={cleanLid.geometry} position={[0, settings.exploded ? -14 : 0, 0]}>
-      <meshStandardMaterial color="#6b888b" metalness={0.38} roughness={0.42} side={THREE.DoubleSide} />
+    {settings.showLid && <mesh geometry={model.lid.geometry} position={[0, settings.exploded ? -14 : 0, 0]}>
+      <meshStandardMaterial color="#6b888b" metalness={0.38} roughness={0.42} side={THREE.DoubleSide} flatShading />
     </mesh>}
     {boards.map(board => <mesh key={board.id} position={[board.x, board.bottomY + board.thickness/2, board.z]}
       onClick={event => { event.stopPropagation(); onBoardSelect(board.id); }}>
@@ -751,11 +748,11 @@ export default function App() {
   useEffect(() => {
     let canceled = false;
     setComputing(true);
-    const timeout = setTimeout(() => {
+    const timeout = setTimeout(async () => {
       let shell = null; let lid = null;
       try {
-        shell = buildShell(preset, settings, parts);
-        lid = buildLid(preset, settings);
+        shell = await buildShell(preset, settings, parts);
+        lid = await buildLid(preset, settings);
         if (canceled) {
           shell.geometry.dispose(); lid.geometry.dispose();
         } else {
@@ -863,12 +860,12 @@ export default function App() {
     setBusy(true);
     notify('STL 파일을 생성하고 있습니다.');
     // Allow the pending/loading state to paint before the expensive CSG work.
-    window.setTimeout(() => {
+    window.setTimeout(async () => {
       let shell = null; let lid = null;
       try {
-        shell = buildShell(preset, settings, parts);
-        lid = buildLid(preset, settings);
-        modelToSTL(shell, lid, settings.closure, `pedalform_${settings.enclosure}`, settings.lidThickness);
+        shell = await buildShell(preset, settings, parts);
+        lid = await buildLid(preset, settings);
+        modelToSTL(shell, lid, settings.closure, `pedalform_${settings.enclosure}`, preset.h, settings.lidThickness);
         notify('본체·하판' + (settings.closure === 'screw' ? '·나사 4개' : '') + ' STL을 ZIP으로 다운로드했습니다.', 'success');
       } catch (e) {
         notify(`STL 내보내기 오류: ${e.message}`, 'error');
@@ -880,12 +877,12 @@ export default function App() {
   const exportBambu = () => {
     if(issues.length){notify('간섭 오류를 먼저 해결해 주세요.','error');return;}
     setBusy(true);
-    window.setTimeout(()=>{
+    window.setTimeout(async ()=>{
       let shell=null,lid=null;
       try {
-        shell=buildShell(preset,settings,parts);
-        lid=buildLid(preset,settings);
-        export3MF(shell,lid,'pedalform_'+settings.enclosure,settings.lidThickness);
+        shell=await buildShell(preset,settings,parts);
+        lid=await buildLid(preset,settings);
+        export3MF(shell,lid,'pedalform_'+settings.enclosure);
         notify('Bambu Studio용 3MF를 다운로드했습니다. 색상은 Studio에서 지정하세요.','success');
       }catch(e){notify('3MF 오류: '+e.message,'error');}
       finally{shell?.geometry.dispose();lid?.geometry.dispose();setBusy(false);}

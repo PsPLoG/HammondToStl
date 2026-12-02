@@ -1,8 +1,7 @@
 import * as THREE from 'three';
-import { Brush, Evaluator, ADDITION, SUBTRACTION } from 'three-bvh-csg';
+import ManifoldModule from 'manifold-3d';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
-import { zipSync } from 'fflate';
-import { strToU8 } from 'fflate';
+import { strToU8, zipSync } from 'fflate';
 import { partWorld } from './layout.js';
 import { COMPACT_SCREW, getFastenerLayout, getCornerWebs } from './fasteners.js';
 
@@ -25,172 +24,128 @@ function roundedRectangle(w, l, radius) {
   return s;
 }
 
-// Extrusion's normal +Z is rotated to world +Y; the visible top is +Y.
-function roundedPlate(w, l, radius, depth, baseY) {
-  const geo = new THREE.ExtrudeGeometry(roundedRectangle(w, l, radius), {
-    depth, steps: 1, curveSegments: 10, bevelEnabled: false,
+let kernelPromise;
+
+function solidKernel() {
+  kernelPromise ??= (async () => {
+    const options = {};
+    if (typeof window !== 'undefined') {
+      const { default: wasmUrl } = await import('manifold-3d/manifold.wasm?url');
+      options.locateFile = () => wasmUrl;
+    }
+    const kernel = await ManifoldModule(options);
+    kernel.setup();
+    return kernel;
+  })().catch(error => {
+    kernelPromise = null;
+    throw error;
   });
-  geo.rotateX(-Math.PI / 2);
-  geo.translate(0, baseY, 0);
-  // The CSG library requires geometry with matching attribute sets.
-  geo.deleteAttribute('uv');
-  return geo;
+  return kernelPromise;
 }
 
-function brush(geometry, position = null, rotation = null) {
-  geometry.deleteAttribute('uv');
-  const b = new Brush(geometry);
-  if (position) b.position.set(...position);
-  if (rotation) b.rotation.set(...rotation);
-  b.updateMatrixWorld(true);
-  return b;
+async function buildSolidMesh(build) {
+  const { Manifold } = await solidKernel();
+  const solids = [];
+  const keep = solid => {
+    solids.push(solid);
+    return solid;
+  };
+  const place = (solid, position, rotation = [0, 0, 0]) => {
+    keep(solid);
+    const turned = keep(solid.rotate(rotation));
+    return keep(turned.translate(position));
+  };
+  const extrude = (shape, depth, baseY) => {
+    const contour = shape.getPoints(10);
+    if (THREE.ShapeUtils.isClockWise(contour)) contour.reverse();
+    const sections = [contour.map(({ x, y }) => [x, y])];
+    return place(Manifold.extrude(sections, depth), [0, baseY, 0], [-90, 0, 0]);
+  };
+  const cylinder = (radius, depth, segments, position, rotation = [0, 0, 0]) => {
+    // The kernel's cylinder points along Z. partWorld rotates a Y-axis cutter.
+    const [x, y, z] = rotation.map(THREE.MathUtils.radToDeg);
+    return place(Manifold.cylinder(depth, radius, radius, segments, true), position, [x - 90, y, z]);
+  };
+  try {
+    const solid = build({ Manifold, keep, place, extrude, cylinder });
+    const status = solid.status();
+    if (status !== 'NoError' || solid.isEmpty()) {
+      throw new Error('닫힌 솔리드 메시를 생성할 수 없습니다. (' + status + ')');
+    }
+    const { vertProperties, triVerts } = solid.getMesh();
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(vertProperties, 3));
+    geometry.setIndex(new THREE.BufferAttribute(triVerts, 1));
+    geometry.computeVertexNormals();
+    return new THREE.Mesh(geometry);
+  } finally {
+    for (const solid of solids.reverse()) solid.delete();
+  }
 }
 
-class CSGBuilder {
-  constructor(geometry) {
-    this.evaluator = new Evaluator();
-    this.evaluator.useGroups = false;
-    this.evaluator.attributes = ['position', 'normal'];
-    this.result = brush(geometry);
-  }
-  apply(geometry, operation, position = null, rotation = null) {
-    const operand = brush(geometry, position, rotation);
-    this.result.updateMatrixWorld(true);
-    const next = this.evaluator.evaluate(this.result, operand, operation);
-    if (this.result.geometry !== next.geometry) this.result.geometry.dispose();
-    operand.geometry.dispose();
-    next.position.set(0, 0, 0);
-    next.rotation.set(0, 0, 0);
-    next.scale.set(1, 1, 1);
-    next.updateMatrixWorld(true);
-    this.result = next;
-  }
-  finish() {
-    const out = this.result;
-    // Preserve CSG draw ranges in preview; STL output separately trims them.
-    out.geometry.computeVertexNormals();
-    return out;
-  }
+function cornerShape(web) {
+  return new THREE.Shape(web.points.map(([x, z]) => new THREE.Vector2(x, -z)));
 }
 
-// Single source of truth for CSG reinforcement and the visible inspection overlay.
+// Use the same profile for the reinforcing solid and its inspection overlay.
 export function makeCornerWebGeometry(web, height) {
-  const contour = new THREE.Shape();
-  // ExtrudeGeometry uses XY. After rotating -90° around X, local -Y becomes world +Z.
-  web.points.forEach(([px, pz], index) => index === 0 ?
-    contour.moveTo(px, -pz) : contour.lineTo(px, -pz));
-  contour.closePath();
-  // Avoid a coplanar bottom cap with the shell's Y=0 bottom plane.
-  // The tiny overlap makes BvhCSG less likely to drop negative-X web faces
-  // when triangulating the union, without changing the roof-side extent.
-  const csgOverlap = 0.04;
-  const solid = new THREE.ExtrudeGeometry(contour, {
-    depth: height + csgOverlap, steps: 1, bevelEnabled: false, curveSegments: 6,
+  const geometry = new THREE.ExtrudeGeometry(cornerShape(web), {
+    depth: height, bevelEnabled: false,
   });
-  solid.rotateX(-Math.PI / 2);
-  solid.translate(0, -csgOverlap, 0);
-  return solid;
+  geometry.rotateX(-Math.PI / 2);
+  return geometry;
 }
 
 export function buildShell(preset, settings, parts = []) {
-  const { w, l, h, radius } = preset;
-  const t = settings.wall;
-  const shell = new CSGBuilder(roundedPlate(w, l, radius, h, 0));
-  // The cavity extends below the base so it is genuinely open at the bottom.
-  shell.apply(roundedPlate(w - 2 * t, l - 2 * t, Math.max(0.7, radius - t), h - t + 3.5, -3.5), SUBTRACTION);
+  return buildSolidMesh(({ Manifold, keep, extrude, cylinder }) => {
+    const { w, l, h, radius } = preset;
+    const t = settings.wall;
+    const mounting = getFastenerLayout(preset, settings);
+    const { centers, bossHeight: height } = mounting;
+    const exterior = extrude(roundedRectangle(w, l, radius), h, 0);
+    const cavity = extrude(roundedRectangle(w - 2 * t, l - 2 * t, Math.max(0.7, radius - t)), h - t + 3.5, -3.5);
+    const walls = keep(exterior.subtract(cavity));
+    const posts = centers.map(([x, z]) => cylinder(mounting.radius, height, 40, [x, height / 2, z]));
+    const webs = getCornerWebs(preset, settings).map(web => extrude(cornerShape(web), height, 0));
+    const body = keep(Manifold.union([walls, ...posts, ...webs]));
 
-  const mounting = getFastenerLayout(preset, settings);
-  const posts = mounting.centers;
-  const isScrew = settings.closure === 'screw';
-  const height = mounting.bossHeight;
-  // Union cylindrical posts first. Each corner web then overlaps BOTH the
-  // established post and the existing outer wall, avoiding disconnected or
-  // near-coplanar CSG islands on rounded enclosures.
-  for (const [x, z] of posts) {
-    shell.apply(new THREE.CylinderGeometry(mounting.radius, mounting.radius, height, 40), ADDITION, [x, height / 2, z]);
-  }
-  // Same solid web geometry is also used by the optional visual overlay.
-  // Actual STL geometry receives these full-volume pieces through CSG union.
-  for (const web of getCornerWebs(preset, settings)) {
-    shell.apply(makeCornerWebGeometry(web, height), ADDITION);
-  }
-  for (const [x, z] of posts) {
-    if (isScrew) {
-      // Blind pilot bore. Keep >=1.5 mm of solid material at its upper end.
-      const depth = Math.min(8.4, height - 1.5);
-      shell.apply(new THREE.CylinderGeometry(COMPACT_SCREW.pilot / 2, COMPACT_SCREW.pilot / 2, depth + 0.2, 40), SUBTRACTION, [x, depth / 2 - 0.1, z]);
-    } else {
-      const radiusWithTolerance = (settings.magnetDiameter + settings.magnetTolerance) / 2;
-      const pocketDepth = settings.magnetDepth + 0.2;
-      shell.apply(new THREE.CylinderGeometry(radiusWithTolerance, radiusWithTolerance, pocketDepth + 0.3, 48), SUBTRACTION, [x, pocketDepth / 2 - 0.15, z]);
-    }
-  }
-
-  for (const p of parts) {
-    const xform = partWorld(p, preset, t);
-    // Overshooting the wall prevents coplanar CSG seams and through-wall plugs.
-    shell.apply(new THREE.CylinderGeometry(p.hole / 2, p.hole / 2, t + 5, 48), SUBTRACTION,
-      xform.position, xform.rotation);
-  }
-  return shell.finish();
+    const isScrew = settings.closure === 'screw';
+    const boreRadius = isScrew ? COMPACT_SCREW.pilot / 2 : (settings.magnetDiameter + settings.magnetTolerance) / 2;
+    const boreDepth = isScrew ? Math.min(8.4, height - 1.5) : settings.magnetDepth + 0.2;
+    const bores = centers.map(([x, z]) => cylinder(boreRadius, boreDepth + 0.6, isScrew ? 40 : 48,
+      [x, (boreDepth - 0.6) / 2, z]));
+    const holes = parts.map(part => {
+      const { position, rotation } = partWorld(part, preset, t);
+      return cylinder(part.hole / 2, t + 5, 48, position, rotation);
+    });
+    return keep(Manifold.difference([body, ...bores, ...holes]));
+  });
 }
 
 export function buildLid(preset, settings) {
-  const { w, l, radius } = preset;
-  const t = settings.lidThickness;
-  const lid = new CSGBuilder(roundedPlate(w, l, radius, t, -t));
-  const posts = getFastenerLayout(preset, settings).centers;
-  if (settings.closure === 'screw') {
-    for (const [x, z] of posts) {
-      lid.apply(new THREE.CylinderGeometry(COMPACT_SCREW.clearance / 2, COMPACT_SCREW.clearance / 2, t + 2, 36), SUBTRACTION,
-        [x, -t / 2, z]);
-    }
-  } else {
-    const d = (settings.magnetDiameter + settings.magnetTolerance) / 2;
-    const depth = settings.magnetDepth + 0.2;
-    for (const [x, z] of posts) {
-      // Mouth on the TOP of the lid faces the case's corresponding pocket.
-      lid.apply(new THREE.CylinderGeometry(d, d, depth + 0.35, 48), SUBTRACTION,
-        [x, -depth / 2 + 0.15, z]);
-    }
-  }
+  return buildSolidMesh(({ Manifold, keep, place, extrude, cylinder }) => {
+    const { w, l, radius } = preset;
+    const t = settings.lidThickness;
+    const plate = extrude(roundedRectangle(w, l, radius), t, -t);
 
-  // Four short inward tabs register the plate against the shell's inner walls.
-  // They avoid corner fastening posts and retain ~0.35 mm fitting clearance.
-  const tongueHeight = 1.7;
-  const tongueWidth = 1.2;
-  const fit = 0.35;
-  const xPos = w / 2 - settings.wall - fit - tongueWidth / 2;
-  const zPos = l / 2 - settings.wall - fit - tongueWidth / 2;
-  const yPos = tongueHeight / 2 - 0.2;
-  for (const sign of [-1, 1]) {
-    lid.apply(new THREE.BoxGeometry(tongueWidth, tongueHeight + 0.2, 10), ADDITION, [sign * xPos, yPos, 0]);
-    lid.apply(new THREE.BoxGeometry(10, tongueHeight + 0.2, tongueWidth), ADDITION, [0, yPos, sign * zPos]);
-  }
-  return lid.finish();
-}
-
-// STLExporter does not consistently respect the drawRange produced by BVH CSG.
-// Explicitly create a triangle-only geometry using only the *drawn* vertices.
-export function trimForSTL(mesh) {
-  const source = mesh.geometry;
-  const pos = source.attributes.position;
-  const index = source.index;
-  const total = index ? index.count : pos.count;
-  const start = Math.min(Math.max(source.drawRange.start || 0, 0), total);
-  const count = Math.max(0, Math.min(Number.isFinite(source.drawRange.count) ? source.drawRange.count : total, total - start));
-  if (count % 3 !== 0) throw new Error('Malformed CSG triangle range');
-  const arr = new Float32Array(count * 3);
-  for (let i = 0; i < count; i++) {
-    const srcI = index ? index.getX(start + i) : start + i;
-    arr[i * 3] = pos.getX(srcI);
-    arr[i * 3 + 1] = pos.getY(srcI);
-    arr[i * 3 + 2] = pos.getZ(srcI);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
-  geo.computeVertexNormals();
-  return new THREE.Mesh(geo);
+    // Register the plate against the inner walls with four short, overlapping tabs.
+    const tabHeight = 1.7;
+    const tabWidth = 1.2;
+    const inset = settings.wall + 0.35 + tabWidth / 2;
+    const y = tabHeight / 2 - 0.2;
+    const tabs = [-1, 1].flatMap(sign => [
+      place(Manifold.cube([tabWidth, tabHeight + 0.2, 10], true), [sign * (w / 2 - inset), y, 0]),
+      place(Manifold.cube([10, tabHeight + 0.2, tabWidth], true), [0, y, sign * (l / 2 - inset)]),
+    ]);
+    const lid = keep(Manifold.union([plate, ...tabs]));
+    const posts = getFastenerLayout(preset, settings).centers;
+    const isScrew = settings.closure === 'screw';
+    const boreRadius = isScrew ? COMPACT_SCREW.clearance / 2 : (settings.magnetDiameter + settings.magnetTolerance) / 2;
+    const depth = isScrew ? t : settings.magnetDepth + 0.2;
+    const bores = posts.map(([x, z]) => cylinder(boreRadius, depth + (isScrew ? 2 : 0.6), isScrew ? 36 : 48,
+      [x, -depth / 2 + (isScrew ? 0 : 0.3), z]));
+    return keep(Manifold.difference([lid, ...bores]));
+  });
 }
 
 // Printable M3-ish threaded thumb screw mesh (4 per STL) intended for test prints.
@@ -205,7 +160,6 @@ export function makePrintedScrew() {
   const rings = [
     { y: 0, radius: knurled },
     { y: headH, radius: knurled },
-    { y: headH, radius: () => 1.23 },
   ];
   const rowCount = 144;
   for (let j = 0; j <= rowCount; j++) {
@@ -291,27 +245,39 @@ function toBytes(data) {
   throw new Error('Unsupported STL exporter result');
 }
 
-export function modelToSTL(shell, lid, mode, prefix, lidThickness) {
-  const shellMesh = trimForSTL(shell);
-  const lidMesh = trimForSTL(lid);
-  const files = {};
-  try {
-    files[`${prefix}_body.stl`] = toBytes(new STLExporter().parse(shellMesh, { binary: true }));
-    // Move the separate bottom plate upward so its underside sits on Y=0.
-    lidMesh.position.y = lidThickness;
-    lidMesh.updateMatrixWorld(true);
-    files[`${prefix}_bottom_lid.stl`] = toBytes(new STLExporter().parse(lidMesh, { binary: true }));
-    if (mode === 'screw') {
-      const printed = makeFourScrews();
-      files[`${prefix}_M3_printable_screw_x4_TEST.stl`] = toBytes(new STLExporter().parse(printed, { binary: true }));
-      printed.children[0].geometry.dispose(); // cloned meshes share the same template geometry
+export function createSTLArchive(shell, lid, mode, prefix, bodyHeight, lidThickness) {
+  const exporter = new STLExporter();
+  const serialize = (object, up, lift = 0) => {
+    // Exact quarter turn, so nominal bed vertices stay at exactly Z=0.
+    object.matrixAutoUpdate = false;
+    object.matrix.set(
+      1, 0, 0, 0,
+      0, 0, -up, 0,
+      0, up, 0, Math.fround(lift),
+      0, 0, 0, 1,
+    );
+    object.updateMatrixWorld(true);
+    return toBytes(exporter.parse(object, { binary: true }));
+  };
+  // STL is Z-up. Rest the roof and the flat underside of the lid on the bed.
+  const files = {
+    [`${prefix}_body.stl`]: serialize(shell.clone(), -1, bodyHeight),
+    [`${prefix}_bottom_lid.stl`]: serialize(lid.clone(), 1, lidThickness),
+  };
+  if (mode === 'screw') {
+    const screws = makeFourScrews();
+    try {
+      files[`${prefix}_M3_printable_screw_x4_TEST.stl`] = serialize(screws, 1);
+    } finally {
+      screws.children[0].geometry.dispose(); // Four instances share this geometry.
     }
-    const archive = zipSync(files, { level: 0 });
-    downloadBlob(new Blob([archive], { type: 'application/zip' }), `${prefix}_STL_bundle.zip`);
-  } finally {
-    shellMesh.geometry.dispose();
-    lidMesh.geometry.dispose();
   }
+  return zipSync(files, { level: 0 });
+}
+
+export function modelToSTL(shell, lid, mode, prefix, bodyHeight, lidThickness) {
+  const archive = createSTLArchive(shell, lid, mode, prefix, bodyHeight, lidThickness);
+  downloadBlob(new Blob([archive], { type: 'application/zip' }), `${prefix}_STL_bundle.zip`);
 }
 
 export const FASTENER_SPEC = {
@@ -322,46 +288,32 @@ export const FASTENER_SPEC = {
 };
 
 function meshXml(mesh, id, mat) {
-  const g = mesh.geometry, p = g.attributes.position, idx = g.index;
-  const count = idx ? idx.count : p.count, vertices = [], triangles = [], indices = [], unique = new Map();
-  for (let i=0; i<count; i++) {
-    const n = idx ? idx.getX(i) : i;
-    const xyz = [p.getX(n), -p.getZ(n), p.getY(n)];
-    const key = xyz.map(v=>v.toFixed(5)).join(',');
-    let index = unique.get(key);
-    if (index === undefined) {
-      index = vertices.length;
-      unique.set(key,index);
-      vertices.push('<vertex x="'+xyz[0]+'" y="'+xyz[1]+'" z="'+xyz[2]+'"/>');
-    }
-    indices.push(index);
+  const { attributes: { position }, index } = mesh.geometry;
+  const vertices = [];
+  const triangles = [];
+  for (let i = 0; i < position.count; i += 1) {
+    vertices.push('<vertex x="'+position.getX(i)+'" y="'+(-position.getZ(i))+'" z="'+position.getY(i)+'"/>');
   }
-  for (let i=0; i+2<indices.length; i+=3) {
-    const [a,b,c] = indices.slice(i,i+3);
-    if(a!==b&&b!==c&&a!==c) triangles.push('<triangle v1="'+a+'" v2="'+b+'" v3="'+c+'"/>');
+  for (let i = 0; i < index.count; i += 3) {
+    triangles.push('<triangle v1="'+index.getX(i)+'" v2="'+index.getX(i + 1)+'" v3="'+index.getX(i + 2)+'"/>');
   }
   return '<object id="'+id+'" type="model" pid="1" pindex="'+mat+'"><mesh><vertices>'+vertices.join('')+'</vertices><triangles>'+triangles.join('')+'</triangles></mesh></object>';
 }
 
-export function export3MF(shell, lid, prefix, lidThickness) {
-  const body = trimForSTL(shell), plate = trimForSTL(lid);
-  try {
-    // Keep the actual assembly coordinates in the 3MF, unlike separate STL
-    // files which are arranged independently for printing.
-    const model = '<?xml version="1.0" encoding="UTF-8"?>' +
-      '<model unit="millimeter" xml:lang="ko-KR" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">' +
-      '<metadata name="Title">PEDALFORM enclosure assembly</metadata><resources>' +
-      '<basematerials id="1"><base name="Enclosure" displaycolor="#8CA4A5FF"/><base name="Bottom lid" displaycolor="#6B888BFF"/></basematerials>' +
-      meshXml(body,2,0)+meshXml(plate,3,1) +
-      '</resources><build><item objectid="2"/><item objectid="3"/></build></model>';
-    const files = {
-      '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'),
-      '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/></Relationships>'),
-      '3D/3dmodel.model': strToU8(model),
-    };
-    const archive = zipSync(files,{level:6});
-    downloadBlob(new Blob([archive],{type:'model/3mf'}),prefix+'_Bambu_Studio.3mf');
-  } finally {
-    body.geometry.dispose();plate.geometry.dispose();
-  }
+export function export3MF(shell, lid, prefix) {
+  // Keep the actual assembly coordinates in the 3MF, unlike separate STL
+  // files which are arranged independently for printing.
+  const model = '<?xml version="1.0" encoding="UTF-8"?>' +
+    '<model unit="millimeter" xml:lang="ko-KR" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">' +
+    '<metadata name="Title">PEDALFORM enclosure assembly</metadata><resources>' +
+    '<basematerials id="1"><base name="Enclosure" displaycolor="#8CA4A5FF"/><base name="Bottom lid" displaycolor="#6B888BFF"/></basematerials>' +
+    meshXml(shell,2,0)+meshXml(lid,3,1) +
+    '</resources><build><item objectid="2"/><item objectid="3"/></build></model>';
+  const files = {
+    '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'),
+    '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/></Relationships>'),
+    '3D/3dmodel.model': strToU8(model),
+  };
+  const archive = zipSync(files,{level:6});
+  downloadBlob(new Blob([archive],{type:'model/3mf'}),prefix+'_Bambu_Studio.3mf');
 }

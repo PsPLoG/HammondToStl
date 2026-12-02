@@ -11,13 +11,13 @@
   },
   "dependencies": {
     "@react-three/drei": "^10.7.9",
-    "fflate": "^0.8.2",
     "@react-three/fiber": "^9.8.2",
+    "fflate": "^0.8.2",
     "lucide-react": "^0.468.0",
+    "manifold-3d": "3.5.5",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "three": "^0.184.0",
-    "three-bvh-csg": "^0.0.18"
+    "three": "^0.184.0"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^6.3.0",
