@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls, Html } from '@react-three/drei';
 import * as THREE from 'three';
+import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   Box, BoxSelect, Check, ChevronDown, CircleHelp, Copy, Download, Eye, EyeOff,
   FileDown, FileJson, Grip, ImagePlus, Info, Layers3, Magnet, Maximize2, Minus, MousePointer2,
@@ -361,6 +362,9 @@ function MountedPart({ part, preset, wall, asset }) {
 }
 
 function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, onFace, boards, selectedBoardId, onBoardSelect, showCornerFill, showParts, cadAssets, artwork }) {
+  const artworkGeometry = model?.artwork?.mesh?.geometry;
+  const smoothArtwork = useMemo(() => artworkGeometry && toCreasedNormals(artworkGeometry, Math.PI / 3), [artworkGeometry]);
+  useEffect(() => () => smoothArtwork?.dispose(), [smoothArtwork]);
   if (!model?.shell || !model?.lid) return null;
   const selected = parts.find(p => p.id === selectedId);
   const clickShell = e => {
@@ -408,8 +412,8 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
       <meshStandardMaterial color={board.id === selectedBoardId ? '#6bdfaa' : '#27946f'}
         roughness={.6} metalness={.12} transparent opacity={.94} side={THREE.DoubleSide} />
     </mesh>)}
-    {model.artwork?.mesh && artwork && <mesh name="panel-artwork" geometry={model.artwork.mesh.geometry}>
-      <meshStandardMaterial color={artwork.color} roughness={0.7} flatShading />
+    {smoothArtwork && artwork && <mesh name="panel-artwork" geometry={smoothArtwork}>
+      <meshStandardMaterial color={artwork.color} roughness={0.7} />
     </mesh>}
     {model.artwork?.thinMesh && artwork && <mesh name="artwork-width-warning" geometry={model.artwork.thinMesh.geometry}>
       <meshBasicMaterial color="#d32232" />

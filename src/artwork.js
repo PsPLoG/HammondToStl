@@ -80,7 +80,38 @@ export async function readArtwork(file, preset) {
   }
 }
 
-export function artworkContours(artwork) {
+function smoothContour(points) {
+  if (points.length < 6) return points;
+  const sample = (index, direction) => {
+    // Outline coordinates use sixteenths of a pixel.
+    let remaining = 40;
+    let [x, y] = points[index];
+    for (let step = 1; step < Math.min(points.length, 9); step += 1) {
+      const next = (index + direction * step + points.length) % points.length;
+      const [nx, ny] = points[next];
+      const distance = Math.hypot(nx - x, ny - y);
+      if (distance >= remaining) {
+        const t = remaining / distance;
+        return [x + (nx - x) * t, y + (ny - y) * t];
+      }
+      remaining -= distance;
+      x = nx;
+      y = ny;
+    }
+    return [x, y];
+  };
+  return points.map(([x, y], index) => {
+    const [ax, ay] = sample(index, -1);
+    const [bx, by] = sample(index, 1);
+    const angle = (ax - x) * (bx - x) + (ay - y) * (by - y);
+    if (angle > -0.65 * Math.hypot(ax - x, ay - y) * Math.hypot(bx - x, by - y)) return [x, y];
+    const dx = (ax + bx) / 2 - x, dy = (ay + by) / 2 - y;
+    const scale = Math.min(0.65, 6 / Math.hypot(dx, dy));
+    return [x + dx * scale, y + dy * scale];
+  });
+}
+
+export function artworkContours(artwork, smooth = false) {
   if (artwork.outline) {
     const { maskWidth, maskHeight } = artwork;
     const scale = artwork.width / maskWidth;
@@ -89,9 +120,9 @@ export function artworkContours(artwork) {
     return artwork.outline.map(contour => {
       const points = [];
       for (let i = 0; i < contour.length; i += 2) {
-        points.push([left + contour[i] * scale, -top - contour[i + 1] * scale]);
+        points.push([contour[i], contour[i + 1]]);
       }
-      return points;
+      return (smooth ? smoothContour(points) : points).map(([x, y]) => [left + x * scale, -top - y * scale]);
     });
   }
 

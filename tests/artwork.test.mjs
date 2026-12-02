@@ -2,12 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { strFromU8, unzipSync } from 'fflate';
-import { sanitizeArtwork } from '../src/artwork.js';
+import { artworkContours, sanitizeArtwork } from '../src/artwork.js';
 import { traceImageOutline } from '../src/artworkOutline.js';
 import { buildArtwork, buildLid, buildShell, create3MFArchive } from '../src/geometry.js';
 import { DEFAULT_SETTINGS, ENCLOSURES } from '../src/presets.js';
 
 const preset = ENCLOSURES['1590B'];
+
+test('outline smoothing reduces stair steps and keeps sharp artwork corners', () => {
+  const artwork = sanitizeArtwork({
+    outline: [[0, 20, 16, 24, 32, 20, 48, 24, 64, 20, 80, 24, 96, 20, 96, 96, 0, 96]],
+    maskWidth: 96, maskHeight: 96, width: 9.6,
+  }, preset);
+  const [original] = artworkContours(artwork);
+  const [smoothed] = artworkContours(artwork, true);
+  assert.deepEqual(smoothed.slice(7), original.slice(7));
+  assert.ok(Math.abs(smoothed[2][1] - smoothed[3][1]) < Math.abs(original[2][1] - original[3][1]));
+});
 
 test('outlines retain thin strokes and holes while dropping opaque white backgrounds', async () => {
   const width = 768;
@@ -142,5 +153,37 @@ test('auto-thicken preserves the stroke, clears drilled holes, and uses the same
   } finally {
     material.dispose();
     [drawing.mesh, drawing.thinMesh, exported.mesh].forEach(mesh => mesh?.geometry.dispose());
+  }
+});
+
+test('auto-thicken keeps close parallel strokes and the channel in a connected stroke open', async () => {
+  const line = (top, bottom) => [0, top, 2000, top, 2000, bottom, 0, bottom];
+  const parallel = [line(100, 130), line(150, 180), line(280, 310)];
+  const connected = [[0, 100, 2000, 100, 2000, 180, 0, 180, 0, 150, 1970, 150, 1970, 130, 0, 130]];
+  const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  const at = (mesh, x, z) => new THREE.Raycaster(new THREE.Vector3(x, 32, z), new THREE.Vector3(0, -1, 0))
+    .intersectObject(new THREE.Mesh(mesh.geometry, material)).length;
+  try {
+    for (const outline of [parallel, connected]) {
+      const artwork = sanitizeArtwork({ outline, maskWidth: 2000, maskHeight: 400, width: 20, nozzle: 0.4, thinMode: 'thicken' }, preset);
+      const graphic = await buildArtwork(preset, [], artwork, { preview: true });
+      try {
+        assert.equal(graphic.thickened, true);
+        for (const x of [-9.5, 0, 9]) {
+          assert.equal(at(graphic.mesh, x, -0.6), 0, 'gap between the two strokes filled in');
+          assert.ok(at(graphic.mesh, x, -0.85) >= 2, 'first original stroke lost');
+          assert.ok(at(graphic.mesh, x, -0.35) >= 2, 'second original stroke lost');
+        }
+        if (outline === parallel) {
+          assert.ok(at(graphic.mesh, 0, 0.77) >= 2, 'isolated stroke should still grow');
+        } else {
+          assert.ok(at(graphic.mesh, 9.9, -0.6) >= 2, 'the original U-shaped connection should remain');
+        }
+      } finally {
+        [graphic.mesh, graphic.thinMesh].forEach(mesh => mesh?.geometry.dispose());
+      }
+    }
+  } finally {
+    material.dispose();
   }
 });

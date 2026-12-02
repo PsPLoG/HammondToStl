@@ -162,6 +162,21 @@ function sectionPath(section) {
 
 const MIN_THIN_AREA = 0.005;
 
+function sectionTopology(section) {
+  const contours = section.toPolygons();
+  let outside = 0;
+  for (const contour of contours) {
+    let area = 0;
+    for (let i = 0; i < contour.length; i += 1) {
+      const [x, y] = contour[i];
+      const [nextX, nextY] = contour[(i + 1) % contour.length];
+      area += x * nextY - y * nextX;
+    }
+    if (area > 0) outside += 1;
+  }
+  return `${outside}/${contours.length - outside}`;
+}
+
 function nozzleArtwork(original, allowed, artwork, preview, CrossSection, keep) {
   const mode = artwork.thinMode;
   if (!preview && mode !== 'hide' && mode !== 'thicken') return { section: original };
@@ -180,25 +195,35 @@ function nozzleArtwork(original, allowed, artwork, preview, CrossSection, keep) 
   if (mode === 'hide') return { section: originalPrintable, removed: thin.area() > MIN_THIN_AREA };
   if (mode !== 'thicken' || thin.area() <= MIN_THIN_AREA) return { section: original, thin };
 
-  let expanded = original;
-  let supported = originalPrintable;
+  // Closing finds slots and holes that the widest pair of opposing growth
+  // fronts could fill. Keep the original empty region clear during expansion.
+  const gapReach = reach * 1.5;
+  const closed = offset(offset(original, gapReach), -gapReach);
+  const gaps = keep(CrossSection.difference(closed, original));
+  const growthArea = gaps.isEmpty() ? allowed : keep(CrossSection.difference(allowed, offset(gaps, Math.min(0.05, reach / 4))));
+  const topology = sectionTopology(original);
+  let section = original;
   // Grow only the still-narrow areas in small steps. Keep new material only
   // where the nozzle fits after clipping to the panel and hole clearances.
   for (let step = 1; step <= 3 && thin.area() > MIN_THIN_AREA; step += 1) {
     const growth = offset(thin, reach * step / 3);
-    const combined = keep(CrossSection.union(expanded, growth));
-    expanded = keep(CrossSection.intersection(combined, allowed));
-    supported = printable(expanded);
+    const safeGrowth = keep(CrossSection.intersection(growth, growthArea));
+    const expanded = keep(CrossSection.union(section, safeGrowth));
+    const supported = printable(expanded);
+    const candidate = keep(CrossSection.union(section, supported));
+    // Also catch contacts at the tips of lines, where a gap can be open-ended.
+    if (sectionTopology(candidate) !== topology) break;
+    section = candidate;
     thin = keep(CrossSection.difference(original, supported));
   }
-  const section = keep(CrossSection.union(original, supported));
   return { section, thin, thickened: section.area() - original.area() > MIN_THIN_AREA };
 }
 
 export function buildArtwork(preset, parts, artwork, { preview = false } = {}) {
   return withSolidKernel(({ Manifold, CrossSection, keep, place }) => {
-    const contours = artworkContours(artwork);
-    const mask = keep(CrossSection.ofPolygons(contours, artwork.outline ? 'EvenOdd' : 'NonZero'));
+    const mask = keep(CrossSection.ofPolygons(artworkContours(artwork), artwork.outline ? 'EvenOdd' : 'NonZero'));
+    const smooth = artwork.outline && keep(CrossSection.ofPolygons(artworkContours(artwork, true), 'EvenOdd'));
+    const image = smooth && sectionTopology(smooth) === sectionTopology(mask) ? smooth : mask;
     const outline = roundedRectangle(preset.w - 1, preset.l - 1, preset.radius - 0.5);
     const panel = keep(CrossSection.ofPolygons([outline.getPoints(10).map(({ x, y }) => [x, y])], 'NonZero'));
     const holes = parts.filter(part => part.face === 'top').map(part => {
@@ -206,7 +231,7 @@ export function buildArtwork(preset, parts, artwork, { preview = false } = {}) {
       return keep(hole.translate([part.u, -part.v]));
     });
     const allowed = keep(CrossSection.difference([panel, ...holes]));
-    const original = keep(CrossSection.intersection(mask, allowed));
+    const original = keep(CrossSection.intersection(image, allowed));
     if (original.isEmpty()) return { clipped: true };
 
     const { section, thin, removed, thickened } = nozzleArtwork(original, allowed, artwork, preview, CrossSection, keep);
