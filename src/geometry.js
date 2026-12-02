@@ -4,7 +4,7 @@ import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { strToU8, zipSync } from 'fflate';
 import { partWorld } from './layout.js';
 import { COMPACT_SCREW, getFastenerLayout, getCornerWebs } from './fasteners.js';
-import { artworkColor, artworkRuns } from './artwork.js';
+import { artworkColor, artworkContours } from './artwork.js';
 
 
 function roundedRectangle(w, l, radius) {
@@ -153,10 +153,8 @@ export function buildLid(preset, settings) {
 export async function buildArtwork(preset, parts, artwork) {
   let path;
   const mesh = await buildSolidMesh(({ Manifold, CrossSection, keep, place }) => {
-    const contours = artworkRuns(artwork).map(({ x, y, width, height }) => [
-      [x, -y], [x, -y - height], [x + width, -y - height], [x + width, -y],
-    ]);
-    const mask = keep(CrossSection.ofPolygons(contours, 'NonZero'));
+    const contours = artworkContours(artwork);
+    const mask = keep(CrossSection.ofPolygons(contours, artwork.outline ? 'EvenOdd' : 'NonZero'));
     const outline = roundedRectangle(preset.w - 1, preset.l - 1, preset.radius - 0.5);
     const panel = keep(CrossSection.ofPolygons([outline.getPoints(10).map(({ x, y }) => [x, y])], 'NonZero'));
     const onPanel = keep(CrossSection.intersection(mask, panel));

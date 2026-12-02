@@ -1,4 +1,5 @@
-const MASK_SIZE = 96;
+import { ARTWORK_SAMPLE_SIZE, traceImageOutline, validImageOutline } from './artworkOutline.js';
+
 const DEFAULT_COLOR = '#e4aa48';
 
 export function artworkColor(value) {
@@ -6,7 +7,7 @@ export function artworkColor(value) {
 }
 
 export function fitArtwork(artwork, preset) {
-  const aspect = artwork.rows.length / artwork.rows[0].length;
+  const aspect = artwork.outline ? artwork.maskHeight / artwork.maskWidth : artwork.rows.length / artwork.rows[0].length;
   const maxWidth = Math.min(preset.w - 2, (preset.l - 2) / aspect);
   const width = Math.min(maxWidth, Math.max(1, artwork.width));
   const limitX = (preset.w - width) / 2 - 1;
@@ -20,49 +21,26 @@ export function fitArtwork(artwork, preset) {
 }
 
 export function sanitizeArtwork(raw, preset) {
-  const rows = raw?.rows;
-  if (!Array.isArray(rows) || !rows.length || rows.length > MASK_SIZE ||
-      !rows.every(row => typeof row === 'string' && /^[01]{1,96}$/.test(row) && row.length === rows[0].length) ||
-      !rows.some(row => row.includes('1'))) return null;
+  if (!raw) return null;
+  let image;
+  if (validImageOutline(raw)) {
+    const { outline, maskWidth, maskHeight } = raw;
+    image = { outline, maskWidth, maskHeight };
+  } else {
+    const rows = raw.rows;
+    if (!Array.isArray(rows) || !rows.length || rows.length > 96 ||
+        !rows.every(row => typeof row === 'string' && /^[01]{1,96}$/.test(row) && row.length === rows[0].length) ||
+        !rows.some(row => row.includes('1'))) return null;
+    image = { rows };
+  }
   return fitArtwork({
-    rows,
+    ...image,
     width: Number(raw.width) || 30,
     u: Number(raw.u) || 0,
     v: Number(raw.v) || 0,
     relief: Math.min(2, Math.max(0.2, Number(raw.relief) || 0.6)),
     color: artworkColor(raw.color),
   }, preset);
-}
-
-// Transparent images use their alpha silhouette. For opaque images, light
-// backgrounds drop out and the remaining pixels use the chosen print color.
-export function imageMask({ data, width, height }) {
-  let transparent = false;
-  for (let i = 3; i < data.length; i += 4) {
-    if (data[i] < 128) {
-      transparent = true;
-      break;
-    }
-  }
-  const rows = [];
-  let left = width, right = -1, top = height, bottom = -1;
-  for (let y = 0; y < height; y += 1) {
-    let row = '';
-    for (let x = 0; x < width; x += 1) {
-      const i = 4 * (y * width + x);
-      const luma = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
-      const filled = transparent ? data[i + 3] >= 128 : luma < 225;
-      row += filled ? '1' : '0';
-      if (filled) {
-        left = Math.min(left, x);
-        right = Math.max(right, x);
-        top = Math.min(top, y);
-        bottom = y;
-      }
-    }
-    rows.push(row);
-  }
-  return rows.slice(top, bottom + 1).map(row => row.slice(left, right + 1));
 }
 
 export async function readArtwork(file, preset) {
@@ -74,14 +52,15 @@ export async function readArtwork(file, preset) {
     const image = new Image();
     image.src = url;
     await image.decode();
-    const scale = MASK_SIZE / Math.max(image.naturalWidth, image.naturalHeight);
+    const scale = ARTWORK_SAMPLE_SIZE / Math.max(image.naturalWidth, image.naturalHeight);
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
     canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
     const context = canvas.getContext('2d');
+    context.imageSmoothingQuality = 'high';
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    const rows = imageMask(context.getImageData(0, 0, canvas.width, canvas.height));
-    const artwork = sanitizeArtwork({ rows, width: Math.min(30, preset.w * 0.6) }, preset);
+    const traced = traceImageOutline(context.getImageData(0, 0, canvas.width, canvas.height));
+    const artwork = traced && sanitizeArtwork({ ...traced, width: Math.min(30, preset.w * 0.6) }, preset);
     if (!artwork) throw new Error('이미지에서 인쇄할 도형을 찾지 못했습니다.');
     return artwork;
   } finally {
@@ -89,11 +68,28 @@ export async function readArtwork(file, preset) {
   }
 }
 
-export function artworkRuns(artwork) {
+export function artworkContours(artwork) {
+  if (artwork.outline) {
+    const { maskWidth, maskHeight } = artwork;
+    const scale = artwork.width / maskWidth;
+    const left = artwork.u - artwork.width / 2;
+    const top = artwork.v - maskHeight * scale / 2;
+    return artwork.outline.map(contour => {
+      const points = [];
+      for (let i = 0; i < contour.length; i += 2) {
+        points.push([left + contour[i] * scale, -top - contour[i + 1] * scale]);
+      }
+      return points;
+    });
+  }
+
   const pixel = artwork.width / artwork.rows[0].length;
   const left = artwork.u - artwork.width / 2;
   const top = artwork.v - artwork.rows.length * pixel / 2;
-  return artwork.rows.flatMap((row, y) => [...row.matchAll(/1+/g)].map(run => ({
-    x: left + run.index * pixel, y: top + y * pixel, width: run[0].length * pixel, height: pixel,
-  })));
+  return artwork.rows.flatMap((row, index) => [...row.matchAll(/1+/g)].map(run => {
+    const x = left + run.index * pixel;
+    const y = -top - index * pixel;
+    const right = x + run[0].length * pixel;
+    return [[x, y], [x, y - pixel], [right, y - pixel], [right, y]];
+  }));
 }

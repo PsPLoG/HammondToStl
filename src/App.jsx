@@ -764,7 +764,10 @@ export default function App() {
     try {
       const next = await readArtwork(file, preset);
       if (request !== artworkRequest.current) return;
-      setArtwork(next);
+      setArtwork(previous => previous ? fitArtwork({
+        ...next, width: previous.width, u: previous.u, v: previous.v,
+        relief: previous.relief, color: previous.color,
+      }, preset) : next);
       setActiveFace('top');
       notify('상판 이미지를 추가했습니다.');
     } catch (error) {
@@ -783,13 +786,17 @@ export default function App() {
     catch { /* Browser may disallow local storage; JSON export still works. */ }
   }, [settings, parts, boards, artwork]);
 
+  const artworkKey = useMemo(() => artwork && JSON.stringify([
+    artwork.rows, artwork.outline, artwork.maskWidth, artwork.maskHeight,
+    artwork.u, artwork.v, artwork.width, artwork.relief,
+  ]), [artwork]);
   const modelKey = useMemo(() => JSON.stringify({
     enclosure: settings.enclosure, closure: settings.closure,
     wall: settings.wall, lidThickness: settings.lidThickness,
     magnetDiameter: settings.magnetDiameter, magnetDepth: settings.magnetDepth,
     magnetTolerance: settings.magnetTolerance, parts,
-    artwork: artwork && [artwork.rows, artwork.u, artwork.v, artwork.width, artwork.relief],
-  }), [settings, parts, artwork]);
+    artwork: artworkKey,
+  }), [settings, parts, artworkKey]);
   useEffect(() => {
     let canceled = false;
     setComputing(true);
