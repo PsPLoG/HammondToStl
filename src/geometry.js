@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import ManifoldModule from 'manifold-3d';
+import { growArtworkContours } from './artworkGrowth.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { strToU8, zipSync } from 'fflate';
 import { partWorld } from './layout.js';
@@ -162,9 +163,9 @@ function sectionPath(section) {
 
 const MIN_THIN_AREA = 0.005;
 
-function sectionTopology(section) {
+function sectionTopology(section, holeTolerance = 0) {
   const contours = section.toPolygons();
-  let outside = 0;
+  let outside = 0, holes = 0;
   for (const contour of contours) {
     let area = 0;
     for (let i = 0; i < contour.length; i += 1) {
@@ -173,8 +174,9 @@ function sectionTopology(section) {
       area += x * nextY - y * nextX;
     }
     if (area > 0) outside += 1;
+    else if (-area / 2 > holeTolerance) holes += 1;
   }
-  return `${outside}/${contours.length - outside}`;
+  return `${outside}/${holes}`;
 }
 
 function nozzleArtwork(original, allowed, artwork, preview, CrossSection, keep) {
@@ -191,7 +193,7 @@ function nozzleArtwork(original, allowed, artwork, preview, CrossSection, keep) 
     return keep(CrossSection.intersection(keep(outer.simplify(0.002)), section));
   };
   const originalPrintable = printable(original);
-  let thin = keep(CrossSection.difference(original, originalPrintable));
+  const thin = keep(CrossSection.difference(original, originalPrintable));
   if (mode === 'hide') return { section: originalPrintable, removed: thin.area() > MIN_THIN_AREA };
   if (mode !== 'thicken' || thin.area() <= MIN_THIN_AREA) return { section: original, thin };
 
@@ -200,23 +202,54 @@ function nozzleArtwork(original, allowed, artwork, preview, CrossSection, keep) 
   const gapReach = reach * 1.5;
   const closed = offset(offset(original, gapReach), -gapReach);
   const gaps = keep(CrossSection.difference(closed, original));
-  const growthArea = gaps.isEmpty() ? allowed : keep(CrossSection.difference(allowed, offset(gaps, Math.min(0.05, reach / 4))));
-  const topology = sectionTopology(original);
-  let section = original;
-  // Grow only the still-narrow areas in small steps. Keep new material only
-  // where the nozzle fits after clipping to the panel and hole clearances.
-  for (let step = 1; step <= 3 && thin.area() > MIN_THIN_AREA; step += 1) {
-    const growth = offset(thin, reach * step / 3);
-    const safeGrowth = keep(CrossSection.intersection(growth, growthArea));
-    const expanded = keep(CrossSection.union(section, safeGrowth));
-    const supported = printable(expanded);
-    const candidate = keep(CrossSection.union(section, supported));
-    // Also catch contacts at the tips of lines, where a gap can be open-ended.
-    if (sectionTopology(candidate) !== topology) break;
-    section = candidate;
-    thin = keep(CrossSection.difference(original, supported));
+  const protectedSpace = [offset(gaps, Math.min(0.05, reach / 4))];
+  const components = original.decompose().map(keep);
+  if (components.length > 1 && components.length <= 128) {
+    let occupied = offset(components[0], reach + 0.01);
+    for (const component of components.slice(1)) {
+      const envelope = offset(component, reach + 0.01);
+      const overlap = keep(CrossSection.intersection(occupied, envelope));
+      if (!overlap.isEmpty()) protectedSpace.push(overlap);
+      occupied = keep(CrossSection.union(occupied, envelope));
+    }
   }
-  return { section, thin, thickened: section.area() - original.area() > MIN_THIN_AREA };
+  const growthArea = keep(CrossSection.difference([allowed, ...protectedSpace]));
+  // A sharp corner on one connected body should not force every other
+  // stroke to use a smaller correction.
+  const bodies = components.length <= 128 ? components : [original];
+  const sourceContours = bodies.map(body => body.toPolygons());
+  const growth = growArtworkContours(sourceContours.flat(), artwork.nozzle ?? DEFAULT_ARTWORK_NOZZLE);
+  const topologyOf = section => sectionTopology(section, 0.001);
+  let contourStart = 0;
+  const corrected = bodies.map((body, bodyIndex) => {
+    const end = contourStart + sourceContours[bodyIndex].length;
+    const profiles = growth.slice(contourStart, end);
+    contourStart = end;
+    const topology = topologyOf(body);
+    for (const scale of [1, 0.75, 0.5, 0.25]) {
+      const ribbons = profiles.flatMap(points => points.flatMap(([x, y, dx, dy], index) => {
+        const [nx, ny, ndx, ndy] = points[(index + 1) % points.length];
+        if (dx === 0 && dy === 0 && ndx === 0 && ndy === 0) return [];
+        // Anchor each expansion inside the original edge so it remains joined.
+        return [[
+          [x - dx * 0.1, y - dy * 0.1], [x + dx * scale, y + dy * scale],
+          [nx + ndx * scale, ny + ndy * scale], [nx - ndx * 0.1, ny - ndy * 0.1],
+        ]];
+      }));
+      if (!ribbons.length) return body;
+      const outline = keep(CrossSection.ofPolygons(ribbons, 'Positive'));
+      const safeGrowth = keep(CrossSection.intersection(outline, growthArea));
+      const joined = keep(CrossSection.union(body, safeGrowth));
+      const attached = joined.decompose().map(keep).filter(piece => keep(CrossSection.intersection(piece, body)).area() > 0);
+      const section = keep(CrossSection.union(attached));
+      if (topologyOf(section) === topology) return section;
+    }
+    return body;
+  });
+  const section = keep(CrossSection.union(corrected));
+  if (topologyOf(section) !== topologyOf(original)) return { section: original, thin };
+  const remaining = keep(CrossSection.difference(original, printable(section)));
+  return { section, thin: remaining, thickened: section.area() - original.area() > MIN_THIN_AREA };
 }
 
 export function buildArtwork(preset, parts, artwork, { preview = false } = {}) {

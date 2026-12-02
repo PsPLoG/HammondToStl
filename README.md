@@ -201,6 +201,8 @@ tests/
 
 자동 굵기 보정 중에는 2D에서 빨간 경고를 확인하고 3D에서 출력 형상을 그대로 볼 수 있습니다. **3D에도 가는 영역 표시**를 켜면 양각 표면에 같은 경고가 표시됩니다.
 
+굵기 보정은 원래 윤곽을 따라 필요한 선폭을 계산하고, 보정량이 이웃 구간으로 부드럽게 이어지도록 적용합니다. 원래 선과 구멍을 유지하면서 독립된 획마다 보정량을 정합니다.
+
 
 ### Public CAD reference models and collision warnings
 - The 5 mm LED preview uses the **actual indexed mesh** converted from KiCad's `LED_D5.0mm.wrl` (not a box/cylinder placeholder), bundled at `public/cad/kicad/` and converted to `src/cad/kicadLed5mm.json`.

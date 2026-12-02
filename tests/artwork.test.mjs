@@ -213,3 +213,36 @@ test('vector artwork preserves SVG fill rules and unions overlapping painted pat
     mesh.geometry.dispose();
   }
 });
+
+test('auto-thicken eases into a taper without steps along the printed outline', async () => {
+  const artwork = sanitizeArtwork({
+    outline: [[0, 0, 2000, 25, 2000, 55, 0, 80]],
+    maskWidth: 2000, maskHeight: 80, width: 20, nozzle: 0.4, thinMode: 'thicken',
+  }, preset);
+  const graphic = await buildArtwork(preset, [], artwork, { preview: true });
+  const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  const mesh = new THREE.Mesh(graphic.mesh.geometry, material);
+  try {
+    assert.equal(graphic.thickened, true);
+    const edges = [];
+    for (let i = 0; i < 300; i += 1) {
+      const x = -7.983 + i * 0.06;
+      const hits = new THREE.Raycaster(new THREE.Vector3(x, preset.h + 0.23, -1), new THREE.Vector3(0, 0, 1))
+        .intersectObject(mesh);
+      assert.ok(hits.length >= 2, 'stroke should remain continuous');
+      edges.push([hits[0].point.z, hits[hits.length - 1].point.z]);
+    }
+    for (let i = 1; i < edges.length; i += 1) {
+      for (const side of [0, 1]) {
+        assert.ok(Math.abs(edges[i][side] - edges[i - 1][side]) < 0.01, 'width correction introduced an abrupt edge step');
+      }
+    }
+    const [thickStart, thickEnd] = edges[0];
+    const [thinStart, thinEnd] = edges[275];
+    assert.ok(thickEnd - thickStart > 0.7, 'wide artwork should keep its shape');
+    assert.ok(thinEnd - thinStart >= 0.4, 'the narrow part of the taper should fit the nozzle');
+  } finally {
+    graphic.mesh.geometry.dispose();
+    material.dispose();
+  }
+});
