@@ -1,11 +1,10 @@
-// Each part selects a real external CAD model or remains unmodelled.
-// Original drill templates are kept separate from third-party CAD substitutes.
+// Drill dimensions remain independent of the reference and imported CAD models.
 export const JACK_VARIANTS = Object.freeze({
   box: Object.freeze({
-    id: 'box', label: '박스잭 · PJ-612A (로그인 후 CAD 직접 업로드)',
+    id: 'box', label: '박스잭 · PJ-612A (기본 참고 모델)',
     hole: 9.6, keepout: 19,
     source: 'https://wwwcmnip.3dcontentcentral.com/download-model.aspx?catalogid=171&id=3045911',
-    note: 'PJ-612A CAD는 3D ContentCentral에서 로그인 다운로드 후 직접 업로드합니다. 다른 제품으로 자동 대체하지 않습니다.',
+    note: '6.35 mm 금속 나사부와 너트, 납땜 단자가 있는 PJ-612A 계열 외형 참고 모델입니다. 원본 CAD는 3D ContentCentral 로그인 후 직접 연결할 수 있습니다.',
   }),
   'box-amphenol': Object.freeze({
     id: 'box-amphenol', label: '박스잭 · Amphenol ACJS-MHOM (실제 STEP)',
@@ -26,6 +25,12 @@ export const JACK_VARIANTS = Object.freeze({
     note: '실제 이펙터 PCB의 HOOYA PJ-609BA 6핀 6.35mm 오디오 잭 원본. RPJ-303과 다른 모델입니다. 홀 Ø는 실물 도면으로 확인하세요.',
   }),
 });
+export function savedJackVariant(part, version) {
+  if (!(version >= 4) &&
+      ((part.id === 'audio-1' && part.jackType === 'box-amphenol') ||
+       (part.id === 'audio-2' && part.jackType === 'turtle-pj609ba'))) return 'box';
+  return JACK_VARIANTS[part.jackType] ? part.jackType : 'box';
+}
 export function jackVariant(part) {
   return JACK_VARIANTS[part?.jackType] || JACK_VARIANTS.box;
 }

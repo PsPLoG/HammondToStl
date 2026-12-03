@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { readFileSync } from 'node:fs';
 import { ENCLOSURES, DEFAULT_PARTS, DEFAULT_SETTINGS } from '../src/presets.js';
 import { partWorld, layoutIssues } from '../src/layout.js';
-import { JACK_VARIANTS, jackVariant, setJackVariant } from '../src/jackVariants.js';
+import { JACK_VARIANTS, jackVariant, savedJackVariant, setJackVariant } from '../src/jackVariants.js';
 import { makePartReference } from '../src/partModels.js';
 import { CAD_CATALOG, loadCatalogCad, makeMountedCadPart } from '../src/externalCad.js';
 import hooyaCad from '../src/cad/hooyaPj609ba.json' with { type: 'json' };
@@ -57,7 +57,7 @@ test('the 16mm RV16 potentiometer points to a STEP source, not a 9mm substitute'
   assert.ok(pot.url.endsWith('th-potentiometer-rv16af-41-15r1.step'));
   assert.match(pot.name,/\.step$/);
 });
-test('jack kinds retain distinct hole parameters but provide no fake 3D models', () => {
+test('jack variants retain distinct hole parameters', () => {
   assert.equal(Object.keys(JACK_VARIANTS).length,4);
   const base={id:'jack',type:'audioJack',face:'left',u:0,v:0};
   const box=setJackVariant(base,'box');
@@ -65,7 +65,6 @@ test('jack kinds retain distinct hole parameters but provide no fake 3D models',
   assert.equal(jackVariant(box).id,'box');
   assert.equal(jackVariant(turtle).id,'turtle');
   assert.ok(turtle.hole>box.hole);
-  assert.equal(makePartReference(box,preset,wall),null);
   assert.equal(makePartReference(turtle,preset,wall),null);
 });
 test('default layout still satisfies placement spacing rules', () => {
@@ -80,8 +79,8 @@ test('both third-party jack models have direct public CAD sources and distinct v
   assert.ok(box.url.endsWith('/ACJS-MHOM.stp'));
   assert.ok(turtle.url.endsWith('/jack_6.35mm_female.wrl'));
   assert.equal(turtle.axis, '-y');
-  assert.equal(DEFAULT_PARTS.find(p=>p.id==='audio-1').jackType, 'box-amphenol');
-  assert.equal(DEFAULT_PARTS.find(p=>p.id==='audio-2').jackType, 'turtle-pj609ba');
+  assert.equal(DEFAULT_PARTS.find(p=>p.id==='audio-1').jackType, 'box');
+  assert.equal(DEFAULT_PARTS.find(p=>p.id==='audio-2').jackType, 'box');
 });
 
 test('Alpha RV16 shaft origin aligns with drilled hole, not asymmetric full CAD bounds', () => {
@@ -148,7 +147,7 @@ test('HOOYA 6-pin jack is bundled with authentic VRML triangles and does not req
   const cad=await loadCatalogCad('audioJack','hooya-pj609ba');
   assert.equal(cad.group.children.length,2);
   assert.ok(cad.group.children.every(mesh=>mesh.isMesh && mesh.geometry.index.count>0));
-  const part = DEFAULT_PARTS.find(part => part.jackType === 'turtle-pj609ba');
+  const part = setJackVariant(DEFAULT_PARTS.find(part => part.id === 'audio-2'), 'turtle-pj609ba');
   const model = makeMountedCadPart(part, preset, wall, cad);
   model.updateMatrixWorld(true);
   const metal = model.children[0].children[0].children[1];
@@ -197,22 +196,52 @@ test('16mm potentiometer is rotated 180 degrees in the panel plane without movin
   body.geometry.dispose(); body.material.dispose();
 });
 
-test('default DC jack has a recessed socket facing out and a flange seated on the panel', () => {
+test('white DC-022 flange seats on the outside and its nut sits inside the panel', () => {
   const part = { type: 'dcJack', face: 'back', u: 4, v: 1 };
   const model = makePartReference(part, preset, wall);
   model.updateMatrixWorld(true);
   const [x, y, z] = partWorld(part, preset, wall, wall / 2).position;
-  const forward = new THREE.Vector3(0, 0, 1);
-  const hit = offset => new THREE.Raycaster(new THREE.Vector3(x + offset, y, z - 7), forward)
-    .intersectObject(model)[0].point.z - z;
+  const bounds = child => new THREE.Box3().setFromObject(child);
+  const flange = bounds(model.children[1]);
+  const nut = bounds(model.children[2]);
+  const pin = bounds(model.children[4]);
   try {
-    assert.ok(Math.abs(hit(0) + 2.9) < 1e-4, 'central pin is recessed');
-    assert.ok(hit(2) > 0, 'socket opening is recessed behind the panel');
-    assert.ok(Math.abs(hit(5) + 4.5) < 1e-4, 'front rim is outside');
-    assert.ok(hit(7.5) < -2, 'flange is visible beyond the drill perimeter');
+    assert.ok(Math.abs(flange.max.z - z) < 1e-5);
+    assert.ok(Math.abs(flange.min.z - (z - 2)) < 1e-5);
+    assert.ok(Math.abs(nut.min.z - (z + wall)) < 1e-5);
+    assert.ok(pin.min.z > flange.min.z, 'pin is recessed');
+    assert.ok(Math.abs(pin.getCenter(new THREE.Vector3()).x - x) < 1e-5);
+    assert.ok(Math.abs(Math.abs(pin.getCenter(new THREE.Vector3()).y - y) - 2) < 1e-5, 'pin follows eccentric bore');
   } finally {
     model.traverse(node => {
       if (node.isMesh) { node.geometry.dispose(); node.material.dispose(); }
     });
   }
+});
+
+test('PJ-612A reference seats on both side walls with its socket facing outward', () => {
+  for (const part of DEFAULT_PARTS.filter(part => part.type === 'audioJack')) {
+    const model = makePartReference(part, preset, wall);
+    model.updateMatrixWorld(true);
+    const inside = new THREE.Box3().setFromObject(model.children[0]);
+    const bushing = new THREE.Box3().setFromObject(model.children[1]);
+    const sign = part.face === 'left' ? -1 : 1;
+    const furthest = box => sign === -1 ? -box.min.x : box.max.x;
+    try {
+      assert.ok(Math.abs(furthest(inside) - (preset.w / 2 - wall)) < 1e-5);
+      assert.ok(Math.abs(furthest(bushing) - (preset.w / 2 + 8.2 - wall)) < 1e-5);
+      assert.ok(Math.abs(bushing.getCenter(new THREE.Vector3()).z - part.u) < 1e-5);
+    } finally {
+      model.traverse(node => {
+        if (node.isMesh) { node.geometry.dispose(); node.material.dispose(); }
+      });
+    }
+  }
+});
+
+test('legacy built-in jack pair switches to PJ-612A and other saved model choices are preserved', () => {
+  assert.equal(savedJackVariant({ id: 'audio-1', jackType: 'box-amphenol' }, 3), 'box');
+  assert.equal(savedJackVariant({ id: 'audio-2', jackType: 'turtle-pj609ba' }, 3), 'box');
+  assert.equal(savedJackVariant({ id: 'audio-2', jackType: 'turtle-pj609ba' }, 4), 'turtle-pj609ba');
+  assert.equal(savedJackVariant({ id: 'custom-jack', jackType: 'box-amphenol' }, 3), 'box-amphenol');
 });

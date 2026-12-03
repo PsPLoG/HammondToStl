@@ -8,7 +8,7 @@
 
 - **상판 가공 / 하판 가공**에서 평면 부품의 홀과 이미지 양각을 만들 판을 선택합니다. 위치는 선택한 판의 바깥쪽에서 본 도면을 기준으로 유지합니다. 측면 홀과 PCB는 기존 조립 위치를 유지합니다. STL에는 선택한 판의 홀을, 3MF에는 선택한 판의 홀과 별도 색상의 이미지 양각을 반영합니다.
 - 홀끼리 실제로 겹치는 영역은 2D와 3D에서 빨간색으로 표시합니다. 부품 간섭이나 간격 위반도 홀 테두리에서 확인할 수 있습니다.
-- DC 잭에는 M12 패널형 기본 참고 모델이 표시됩니다. 외형은 MJ10LR 도면을 참고했으며, 드릴 지름은 설계의 입력값을 사용합니다. [DC 잭 치수 도면](https://media.distrelec.com/Web/Downloads/49/96/04204996.pdf)
+- 기본 잭은 흰색 DC-022 2.1 mm와 PJ-612A 계열 6.35 mm 참고 모델로 표시됩니다. 예전 기본 IN/OUT 모델을 사용한 프로젝트를 열면 참고 모델을 교체하며 저장한 드릴 지름과 위치는 계속 사용합니다. [DC-022 치수 도면](https://www.taydaelectronics.com/datasheets/A-2237.pdf) · [PJ-612A 모델 출처](https://wwwcmnip.3dcontentcentral.com/download-model.aspx?catalogid=171&id=3045911)
 - 측면 편집에 **하판 접합면 기준 홀 중심 높이 (mm)** 입력을 추가했습니다. 하판이 본체에 닿는 면을 높이 0으로 사용하며, 실제 가공 좌표와 STL/3MF 출력은 변경하지 않습니다.
 - 코너 메쉬 검증의 레이캐스트 측정점을 얇은 메시 경계에서 충분히 안쪽으로 이동해 GitHub Actions 환경에서의 불안정성을 줄였습니다.
 
@@ -210,7 +210,7 @@ tests/
 - The 5 mm LED preview uses the **actual indexed mesh** converted from KiCad's `LED_D5.0mm.wrl` (not a box/cylinder placeholder), bundled at `public/cad/kicad/` and converted to `src/cad/kicadLed5mm.json`.
 - Original author: **Jan Krieger** (see `public/cad/kicad/CREDITS.md`). License: **CC-BY-SA 4.0 with KiCad library exception** (see `public/cad/kicad/LICENSE.md`). Original: https://github.com/KiCad/kicad-packages3D/blob/master/LED_THT.3dshapes/LED_D5.0mm.wrl .
 - KiCad VRML units are converted to millimetres using **2.54 mm per VRML unit**. The LED is oriented to the case panel along the local mounting axis.
-- The LED and M12 DC jack have built-in reference models. Other hardware appears in 3D when a CAD model is linked. The drilled holes and placement guides remain visible while a model is unavailable.
+- The LED, DC-022 and PJ-612A jacks have built-in reference models. Other hardware appears in 3D when a CAD model is linked. The drilled holes and placement guides remain visible while a model is unavailable.
 - 16mm potentiometers now automatically fetch an actual **Alpha RV16AF-41-15R1 STEP** created by the open source YGN Effects library (source STEP and FreeCAD project): https://github.com/ygn-effects/library-eda-3d-models/tree/main/electromechanicals/potentiometers/th-potentiometer-rv16af-41-15r1 . YGN Effects publishes the 3D model library under CC0 1.0.
 - 3PDT footswitches automatically load an external **Alpha SF17020F-0302-21R-L STEP** via a public repository. This is a specific third-party model, not certified for other 3PDT switches.
 - The original **Amphenol ACJS-MHOM STEP** is bundled unmodified at `public/cad/amphenol/ACJS-MHOM.stp` to avoid cross-origin downloads (source: https://github.com/whbeers/noise_floor/tree/master/hardware/noise_floor.pretty ; source repository CC0-1.0, see bundled license). The part is **not** PJ-612A.

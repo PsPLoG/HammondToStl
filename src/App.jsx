@@ -17,9 +17,9 @@ import { buildShell, buildLid, buildArtwork, modelToSTL, export3MF, downloadBlob
 import { getFastenerLayout, getCornerWebs, interiorCompliance } from './fasteners.js';
 import { makePCB, sanitizePCB, movePCB, checkPCBLayout } from './pcb.js';
 import { applyKnobPreset } from './knobPresets.js';
-import { makePartReference, partBoardCollisions } from './partModels.js';
+import { hasPartReference, makePartReference, partBoardCollisions } from './partModels.js';
 import { CAD_CATALOG, loadCatalogCad, loadLocalCad, makeMountedCadPart, checkImportedCadBoards } from './externalCad.js';
-import { JACK_VARIANTS, jackVariant, setJackVariant } from './jackVariants.js';
+import { JACK_VARIANTS, jackVariant, savedJackVariant, setJackVariant } from './jackVariants.js';
 import { previewCameraPose } from './previewTransforms.js';
 import { ARTWORK_NOZZLES, artworkHeight, artworkSourcePaths, fitArtwork, readArtwork, sanitizeArtwork } from './artwork.js';
 import { useMeshPreview } from './useMeshPreview.js';
@@ -64,7 +64,7 @@ function sanitizeProject(json) {
     const defaultP = COMPONENTS[x.type];
     const hole = clamp(Number(x.hole) || defaultP.hole, 1, 32);
     const keepout = clamp(Number(x.keepout) || defaultP.keepout, hole, 45);
-    return { id, type: x.type, ...(x.type === 'audioJack' ? { jackType: JACK_VARIANTS[x.jackType] ? x.jackType : 'box' } : {}), face: x.face, u: round1(Number(x.u) || 0), v: round1(Number(x.v) || 0), hole, keepout };
+    return { id, type: x.type, ...(x.type === 'audioJack' ? { jackType: savedJackVariant(x, json.version) } : {}), face: x.face, u: round1(Number(x.u) || 0), v: round1(Number(x.v) || 0), hole, keepout };
   });
   const boardPreset = getPreset(s.enclosure);
   const usedBoards = new Set();
@@ -551,7 +551,7 @@ function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, on
       </Canvas>
     </div>
     {model?.error && <div className="preview-error"><AlertTriangle size={15} /> {model.error}</div>}
-    <div className="preview-bottom"><span>드래그로 회전 · 휠로 확대</span><span>{showParts ? '3D 부품 ' + parts.filter(p => p.type === 'led' || p.type === 'dcJack' || !!cadAssets[p.id]).length + '/' + parts.length + '개 표시 · 내부 보기로 케이스 안쪽 확인' : '부품 모델 숨김'}</span></div>
+    <div className="preview-bottom"><span>드래그로 회전 · 휠로 확대</span><span>{showParts ? '3D 부품 ' + parts.filter(p => hasPartReference(p) || !!cadAssets[p.id]).length + '/' + parts.length + '개 표시 · 내부 보기로 케이스 안쪽 확인' : '부품 모델 숨김'}</span></div>
   </div>;
 }
 
@@ -732,16 +732,16 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
         <NumberField label="간섭 영역 Ø" value={selected.keepout} min={selected.hole} max={45} onCommit={keepout => onUpdate(selected.id, { keepout })} />
       </div><p className="micro-help">간섭 영역은 너트·와셔·부품 몸체가 차지하는 공간입니다.</p></div>
       <div className="inspector-section"><h4><Box size={15} /> 3D 부품 모델</h4>
-        {selected.type === 'audioJack' && (selected.jackType === 'box' || selected.jackType === 'turtle') && !cadAssets[selected.id] &&
+        {selected.type === 'audioJack' && selected.jackType === 'turtle' && !cadAssets[selected.id] &&
           <div className="cad-legacy-hint"><p className="micro-help">이 부품은 정확한 CAD가 연결되지 않아 3D에서 숨겨져 있습니다. 아래 버튼을 누르면 <b>다른 제품임을 명시한 실제 CAD 모델</b>로 전환할 수 있습니다.</p>
-          <button type="button" onClick={() => { onUpdate(selected.id, setJackVariant(selected, selected.jackType === 'box' ? 'box-amphenol' : 'turtle-pj609ba')); onRemoveCad(selected.id); }}>
-            {selected.jackType === 'box' ? 'Amphenol 실물 박스잭 STEP 사용' : 'HOOYA 실물 6핀 잭 VRML 사용'}
+          <button type="button" onClick={() => { onUpdate(selected.id, setJackVariant(selected, 'turtle-pj609ba')); onRemoveCad(selected.id); }}>
+            HOOYA 실물 6핀 잭 VRML 사용
           </button></div>}
         <p className="micro-help">STEP/STP, IGES/IGS, BREP, STL, OBJ, GLB, WRL/VRML 파일을 불러올 수 있습니다.</p>
-        {!cadAssets[selected.id] && selected.type === 'dcJack' && <p className="micro-help">기본 모델은 M12 패널형 DC 잭 참고 모델입니다.</p>}
-        {!cadAssets[selected.id] && !['led', 'dcJack'].includes(selected.type) && <p className="micro-help">3D CAD 미연결: 부품 모형을 표시하지 않습니다. (홀은 그대로 표시)</p>}
+        {!cadAssets[selected.id] && selected.type === 'dcJack' && <p className="micro-help">기본 모델은 흰색 DC-022 2.1 mm 참고 모델입니다. <a href="https://www.taydaelectronics.com/datasheets/A-2237.pdf" target="_blank" rel="noopener noreferrer">치수 도면</a></p>}
+        {!cadAssets[selected.id] && !hasPartReference(selected) && <p className="micro-help">3D CAD 미연결: 부품 모형을 표시하지 않습니다. (홀은 그대로 표시)</p>}
         <select className="cad-select" value={cadAssets[selected.id]?.id || ''} disabled={!!cadLoading[selected.id]} onChange={event => event.target.value ? onCatalogCad(selected, event.target.value) : onRemoveCad(selected.id)}>
-          <option value="">{['led', 'dcJack'].includes(selected.type) ? '기본 참고 모델' : 'CAD 없음 — 3D 모형 숨김'}</option>
+          <option value="">{hasPartReference(selected) ? '기본 참고 모델' : 'CAD 없음 — 3D 모형 숨김'}</option>
           {cadAssets[selected.id]?.id === 'local' && <option value="local">{cadAssets[selected.id].label}</option>}
           {(CAD_CATALOG[selected.type] || []).filter(entry => selected.type !== 'audioJack' || !entry.jackType || entry.jackType === selected.jackType).map(entry => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
         </select>
@@ -927,7 +927,7 @@ export default function App() {
 
   // Keep edit operations entirely local; no project data goes to a server.
   useEffect(() => {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 3, settings, parts, boards, artwork })); }
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 4, settings, parts, boards, artwork })); }
     catch { /* Browser may disallow local storage; JSON export still works. */ }
   }, [settings, parts, boards, artwork]);
 
@@ -988,7 +988,7 @@ export default function App() {
   };
   const addPart = (type) => {
     const meta = COMPONENTS[type];
-    const spec = type === 'audioJack' ? JACK_VARIANTS['box-amphenol'] : null;
+    const spec = type === 'audioJack' ? JACK_VARIANTS.box : null;
     const newPart = findOpenSpot({ id: idGen(), type, ...(spec ? { jackType: spec.id } : {}), face: activeFace, u: 0, v: 0, hole: spec?.hole ?? meta.hole, keepout: spec?.keepout ?? meta.keepout }, parts, settings);
     setParts(list => [...list, newPart]);
     selectPart(newPart.id);
@@ -1013,7 +1013,7 @@ export default function App() {
     setParts(result.parts);
     notify(`${faceLabel(activeFace, settings)} · ${axis === 'u' ? '가로' : '세로'} 균등 간격 ${mm(result.gap)}`);
   };
-  const projectJson = () => JSON.stringify({ format: 'pedalform-enclosure', version: 3, settings, parts, boards, artwork }, null, 2);
+  const projectJson = () => JSON.stringify({ format: 'pedalform-enclosure', version: 4, settings, parts, boards, artwork }, null, 2);
   const saveJson = () => {
     downloadBlob(new Blob([projectJson()], { type: 'application/json;charset=utf-8' }), `pedalform_${settings.enclosure}_layout.json`);
     notify('프로젝트 JSON을 다운로드했습니다.');
