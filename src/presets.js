@@ -47,7 +47,7 @@ export const DEFAULT_SETTINGS = {
   magnetTolerance: 0.2,
   showLid: true,
   showDimensions: true,
-  exploded: true,
+  exploded: false,
   flipPreview: false,
   xray: false,
 };

@@ -1,47 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { enclosurePreviewMatrix } from '../src/previewTransforms.js';
+import { previewCameraPose } from '../src/previewTransforms.js';
 import { ENCLOSURES, DEFAULT_SETTINGS } from '../src/presets.js';
 
-function scenePoint(height, flipped, y) {
-  return new THREE.Vector3(0,y,0).applyMatrix4(enclosurePreviewMatrix(height, flipped));
-}
-
-test('normal preview keeps lid below the enclosure', () => {
-  const h=ENCLOSURES['1590B'].h;
-  const bottomLidY=-DEFAULT_SETTINGS.lidThickness;
-  assert.ok(Math.abs(scenePoint(h,false,0).y)<1e-8);
-  assert.ok(Math.abs(scenePoint(h,false,h).y-h)<1e-8);
-  assert.ok(scenePoint(h,false,bottomLidY).y<0);
+test('the preview starts with the lid closed and the camera above the shell', () => {
+  assert.equal(DEFAULT_SETTINGS.showLid, true);
+  assert.equal(DEFAULT_SETTINGS.exploded, false);
+  assert.equal(DEFAULT_SETTINGS.flipPreview, false);
+  const preset = ENCLOSURES['1590B'];
+  assert.ok(previewCameraPose(preset).position[1] > preset.h);
 });
 
-test('the shell flip rotates about the X axis through the body midpoint', () => {
-  const h = ENCLOSURES['1590B'].h;
-  const point = new THREE.Vector3(11, 6, -17);
-  const flipped = point.clone().applyMatrix4(enclosurePreviewMatrix(h, true));
-  assert.deepEqual(flipped.toArray(), [11, h - 6, 17]);
-  assert.deepEqual(flipped.applyMatrix4(enclosurePreviewMatrix(h, true)).toArray(), point.toArray());
-});
-
-test('flipped preview moves the bottom plate above the body and reverses its face', () => {
+test('the underside view looks at the same assembly from below with equal framing', () => {
   for (const preset of Object.values(ENCLOSURES)) {
-    const h=preset.h;
-    assert.ok(Math.abs(scenePoint(h,true,0).y-h)<1e-8);
-    assert.ok(Math.abs(scenePoint(h,true,h).y)<1e-8);
-    assert.ok(scenePoint(h,true,-DEFAULT_SETTINGS.lidThickness).y>h);
-    // The existing exploded lid uses a negative local Y offset.
-    assert.ok(scenePoint(h,true,-14).y>h);
-    const yDirection=scenePoint(h,true,1).sub(scenePoint(h,true,0));
-    assert.ok(Math.abs(yDirection.y+1)<1e-8);
-  }
-});
-
-test('the preview flip setting is disabled by default and does not change modeling dimensions', () => {
-  assert.equal(DEFAULT_SETTINGS.flipPreview,false);
-  const h=ENCLOSURES['1590B'].h;
-  for(const mode of [false,true]){
-    const distance=scenePoint(h,mode,h).distanceTo(scenePoint(h,mode,0));
-    assert.ok(Math.abs(distance-h)<1e-8);
+    const normal = previewCameraPose(preset);
+    const underside = previewCameraPose(preset, true);
+    const target = new THREE.Vector3(...normal.target);
+    const above = new THREE.Vector3(...normal.position).sub(target);
+    const below = new THREE.Vector3(...underside.position).sub(target);
+    assert.deepEqual(underside.target, normal.target);
+    assert.ok(underside.position[1] < -DEFAULT_SETTINGS.lidThickness);
+    assert.deepEqual(underside.up, [0, -1, 0]);
+    assert.ok(below.distanceTo(new THREE.Vector3(above.x, -above.y, -above.z)) < 1e-8);
   }
 });

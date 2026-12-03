@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls, Html } from '@react-three/drei';
 import * as THREE from 'three';
@@ -20,7 +20,7 @@ import { applyKnobPreset } from './knobPresets.js';
 import { makePartReference, partBoardCollisions } from './partModels.js';
 import { CAD_CATALOG, loadCatalogCad, loadLocalCad, makeMountedCadPart, checkImportedCadBoards } from './externalCad.js';
 import { JACK_VARIANTS, jackVariant, setJackVariant } from './jackVariants.js';
-import { enclosurePreviewMatrix } from './previewTransforms.js';
+import { previewCameraPose } from './previewTransforms.js';
 import { ARTWORK_NOZZLES, artworkHeight, artworkSourcePaths, fitArtwork, readArtwork, sanitizeArtwork } from './artwork.js';
 import { useMeshPreview } from './useMeshPreview.js';
 import { faceScreenClearances, lidDatumHeight, lidDatumScreenY } from './faceReference.js';
@@ -417,7 +417,6 @@ function ArtworkWarning({ path, thinPath, preset, height }) {
 }
 
 function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, onFace, boards, selectedBoardId, onBoardSelect, showCornerFill, showParts, cadAssets, artwork, showArtworkWarning, wire }) {
-  const enclosureMatrix = useMemo(() => enclosurePreviewMatrix(preset.h, settings.flipPreview), [preset.h, settings.flipPreview]);
   const artworkGeometry = model?.artwork?.mesh?.geometry;
   if (!model?.shell || !model?.lid) return null;
   const selected = parts.find(p => p.id === selectedId);
@@ -445,8 +444,7 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
   });
   const label = selected ? partWorld(selected, preset, settings.wall, settings.wall / 2 + 6.5).position : null;
   return <>
-    <group name="enclosure-panels" matrix={enclosureMatrix} matrixAutoUpdate={false}
-      onUpdate={panels => panels.updateMatrixWorld(true)}>
+    <group name="enclosure-panels">
       <mesh name="enclosure-shell" geometry={model.shell.geometry} onClick={clickShell}>
         <meshStandardMaterial color="#8ca4a5" metalness={0.47} roughness={0.36} side={THREE.DoubleSide} flatShading
           transparent={!!settings.xray} opacity={settings.xray ? .24 : 1} depthWrite={!settings.xray} />
@@ -478,15 +476,28 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
   </>;
 }
 
+function PreviewOrbit({ preset, flipped }) {
+  const controlsRef = useRef(null);
+  useLayoutEffect(() => {
+    const controls = controlsRef.current;
+    const { target, position, up } = previewCameraPose(preset, flipped);
+    controls.target.set(...target);
+    controls.object.position.set(...position);
+    controls.object.up.set(...up);
+    controls.update();
+  }, [preset, flipped]);
+  return <OrbitControls ref={controlsRef} makeDefault enableDamping minDistance={50} maxDistance={470} maxPolarAngle={Math.PI * 0.88} />;
+}
+
 function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, onFace, computing, boards, selectedBoardId, onBoardSelect, cadAssets, onToggleXray, artwork, showArtworkWarning }) {
-  const [cameraKey, setCameraKey] = useState(0);
+  const [cameraReset, setCameraReset] = useState(0);
   const [wire, setWire] = useState(false);
   const [showCornerFill, setShowCornerFill] = useState(false);
   const [showParts, setShowParts] = useState(true);
   return <div className="preview-content">
     <div className="preview-floating"><span className="live-dot" />{computing ? 'UPDATING MESH' : model?.error ? 'MESH ERROR' : 'LIVE MODEL'}</div>
     <div className="preview-actions">
-      <button title="카메라 초기화" onClick={() => setCameraKey(n => n+1)}><RotateCcw size={16} /></button>
+      <button title="카메라 초기화" onClick={() => setCameraReset(n => n+1)}><RotateCcw size={16} /></button>
       <button title="장착 부품 3D 모델 표시" aria-pressed={showParts} className={showParts ? 'active' : ''} onClick={() => setShowParts(v => !v)}><Box size={16} /></button>
       <button title="내부 부품 보기: 케이스를 반투명으로 전환" aria-pressed={!!settings.xray} className={settings.xray ? 'active' : ''} onClick={onToggleXray}><Eye size={16} /></button>
       <button title="와이어프레임 전환" className={wire ? 'active' : ''} onClick={() => setWire(x => !x)}><Grip size={16} /></button>
@@ -494,14 +505,14 @@ function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, on
         className={showCornerFill ? 'active' : ''} onClick={() => setShowCornerFill(x => !x)}><Layers3 size={16} /></button>
     </div>
     <div className="preview-viewport">
-      <Canvas key={cameraKey} camera={{ position: [preset.w * 1.7, preset.h * 3.7, preset.l * 1.65], fov: 39, near: 0.1, far: 1200 }} dpr={[1, 2]} gl={{ antialias: true, alpha: true }}>
+      <Canvas camera={{ fov: 39, near: 0.1, far: 1200 }} dpr={[1, 2]} gl={{ antialias: true, alpha: true }}>
         <color attach="background" args={['#e5eceb']} />
         <ambientLight intensity={1.55} />
         <directionalLight position={[110, 170, 90]} intensity={2.4} />
         <directionalLight position={[-100, 50, -80]} intensity={0.9} />
         <VisibleModel model={model} preset={preset} settings={settings} parts={parts} selectedId={selectedId} onSelect={onSelect} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={onBoardSelect} showCornerFill={showCornerFill} showParts={showParts} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={showArtworkWarning} wire={wire} />
-        <gridHelper args={[Math.max(200, preset.l * 2), 20, '#9db4b3', '#cedbd9']} position={[0, -21, 0]} />
-        <OrbitControls makeDefault target={[0, preset.h / 2, 0]} enableDamping minDistance={50} maxDistance={470} maxPolarAngle={Math.PI * 0.88} />
+        <gridHelper args={[Math.max(200, preset.l * 2), 20, '#9db4b3', '#cedbd9']} position={[0, settings.flipPreview ? preset.h + 21 : -21, 0]} />
+        <PreviewOrbit key={`${settings.flipPreview}:${cameraReset}`} preset={preset} flipped={settings.flipPreview} />
       </Canvas>
     </div>
     {model?.error && <div className="preview-error"><AlertTriangle size={15} /> {model.error}</div>}
@@ -1102,7 +1113,7 @@ export default function App() {
           </section>
           <section className="model-panel">
             <div className="panel-top"><div><span className="panel-index">B / 3D PREVIEW</span><h2>실시간 3D 모델</h2></div><div className="panel-top-icon"><Box size={18} /></div></div>
-            <div className="model-toolbar"><button onClick={() => setSettings(s => ({ ...s, showLid: !s.showLid }))} className={settings.showLid ? 'active' : ''}>{settings.showLid ? <Eye size={15} /> : <EyeOff size={15} />} 하판</button><button disabled={!settings.showLid} onClick={() => setSettings(s => ({ ...s, exploded: !s.exploded }))} className={settings.exploded ? 'active' : ''}><Layers3 size={15} /> 분해도</button><button onClick={() => setSettings(s => ({ ...s, xray: !s.xray }))} className={settings.xray ? 'active' : ''}><Eye size={15} /> 내부 보기</button><button type="button" title="3D에서 본체와 하판을 180° 뒤집고 부품과 이미지는 현재 위치에 표시합니다" aria-pressed={!!settings.flipPreview} onClick={() => setSettings(s => ({ ...s, flipPreview: !s.flipPreview }))} className={settings.flipPreview ? 'active' : ''}><RotateCcw size={15} /> {settings.flipPreview ? '원위치' : '하판 위로'}</button><div className="model-toolbar-hint">ORBIT / ZOOM</div></div>
+            <div className="model-toolbar"><button onClick={() => setSettings(s => ({ ...s, showLid: !s.showLid }))} className={settings.showLid ? 'active' : ''}>{settings.showLid ? <Eye size={15} /> : <EyeOff size={15} />} 하판</button><button disabled={!settings.showLid} onClick={() => setSettings(s => ({ ...s, exploded: !s.exploded }))} className={settings.exploded ? 'active' : ''}><Layers3 size={15} /> 분해도</button><button onClick={() => setSettings(s => ({ ...s, xray: !s.xray }))} className={settings.xray ? 'active' : ''}><Eye size={15} /> 내부 보기</button><button type="button" title="하판을 닫은 조립 상태에서 하판 쪽을 봅니다" aria-pressed={!!settings.flipPreview} onClick={() => setSettings(s => s.flipPreview ? { ...s, flipPreview: false } : { ...s, flipPreview: true, showLid: true, exploded: false })} className={settings.flipPreview ? 'active' : ''}><RotateCcw size={15} /> {settings.flipPreview ? '원위치' : '하판 위로'}</button><div className="model-toolbar-hint">ORBIT / ZOOM</div></div>
             <ModelPreview model={model} computing={computing} settings={settings} preset={preset} parts={parts} selectedId={selectedId} onSelect={selectPart} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={Boolean(artworkPreview && (artwork?.thinMode === 'warn' || showThickenWarning))} onToggleXray={() => setSettings(previous => ({...previous, xray: !previous.xray}))} />
             <div className="panel-footnote"><span>CSG / 실제 관통 홀 반영</span><span className="mono">MM · STL READY</span></div>
           </section>
