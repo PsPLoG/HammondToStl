@@ -1,0 +1,41 @@
+import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
+import { buildArtwork, buildLid, buildShell } from './geometry.js';
+
+function serialize(geometry, transfers) {
+  const position = geometry.attributes.position.array;
+  const normal = geometry.attributes.normal.array;
+  const index = geometry.index?.array;
+  transfers.push(position.buffer, normal.buffer);
+  if (index) transfers.push(index.buffer);
+  return { position, normal, index };
+}
+
+self.onmessage = async ({ data: { id, kind, preset, settings, parts, artwork } }) => {
+  const geometries = [];
+  const transfers = [];
+  try {
+    let result;
+    if (kind === 'case') {
+      const shell = (await buildShell(preset, settings, parts)).geometry;
+      geometries.push(shell);
+      const lid = (await buildLid(preset, settings)).geometry;
+      geometries.push(lid);
+      result = { shell: serialize(shell, transfers), lid: serialize(lid, transfers) };
+    } else {
+      const { mesh, ...graphic } = await buildArtwork(preset, parts, artwork, { preview: true });
+      let geometry;
+      if (mesh) {
+        geometries.push(mesh.geometry);
+        const smooth = toCreasedNormals(mesh.geometry, Math.PI / 3);
+        geometries.push(smooth);
+        geometry = serialize(smooth, transfers);
+      }
+      result = { ...graphic, geometry };
+    }
+    self.postMessage({ id, result }, transfers);
+  } catch (error) {
+    self.postMessage({ id, error: error.message });
+  } finally {
+    geometries.forEach(geometry => geometry.dispose());
+  }
+};

@@ -148,3 +148,15 @@ export function artworkContours(artwork, smooth = false) {
     return [[x, y], [x, y - pixel], [right, y - pixel], [right, y]];
   }));
 }
+
+export function artworkSourcePaths(source) {
+  const contours = artworkContours({ ...source, width: 1, u: 0, v: 0 });
+  let index = 0;
+  const groups = source.vectorGroups ?? [{ count: contours.length, evenOdd: Boolean(source.outline) }];
+  return groups.map(({ count, evenOdd }) => {
+    const path = contours.slice(index, index + count)
+      .map(points => 'M' + points.map(([x, y]) => `${x} ${-y}`).join('L') + 'Z').join('');
+    index += count;
+    return { path, fillRule: evenOdd ? 'evenodd' : 'nonzero' };
+  });
+}

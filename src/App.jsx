@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls, Html } from '@react-three/drei';
 import * as THREE from 'three';
-import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   Box, BoxSelect, Check, ChevronDown, CircleHelp, Copy, Download, Eye, EyeOff,
   FileDown, FileJson, Grip, ImagePlus, Info, Layers3, Magnet, Maximize2, Minus, MousePointer2,
@@ -22,7 +21,8 @@ import { makePartReference, partBoardCollisions } from './partModels.js';
 import { CAD_CATALOG, loadCatalogCad, loadLocalCad, makeMountedCadPart, checkImportedCadBoards } from './externalCad.js';
 import { JACK_VARIANTS, jackVariant, setJackVariant } from './jackVariants.js';
 import { previewAssemblyMatrix } from './previewTransforms.js';
-import { ARTWORK_NOZZLES, artworkHeight, fitArtwork, readArtwork, sanitizeArtwork } from './artwork.js';
+import { ARTWORK_NOZZLES, artworkHeight, artworkSourcePaths, fitArtwork, readArtwork, sanitizeArtwork } from './artwork.js';
+import { useMeshPreview } from './useMeshPreview.js';
 import { faceScreenPoint, faceModelPoint, faceScreenClearances, lidDatumHeight, lidDatumScreenY } from './faceReference.js';
 import './styles.css';
 
@@ -103,7 +103,7 @@ function SegmentedTabs({ items, value, onChange, dense = false }) {
   </div>;
 }
 
-function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, showGuides, boards, selectedBoardId, onBoardSelect, onBoardMove, artwork, artworkPreview, onArtworkMove }) {
+function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, showGuides, boards, selectedBoardId, onBoardSelect, onBoardMove, artwork, artworkPreview, onArtworkChange }) {
   const svgRef = useRef(null);
   const dragging = useRef(null);
   const [snaps, setSnaps] = useState(null);
@@ -113,6 +113,14 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
   const preset = getPreset(settings.enclosure);
   const screen = (u, v) => faceScreenPoint(face, u, v, flipped);
   const modelCoords = (u, v) => faceModelPoint(face, u, v, flipped);
+  const { rows, outline, maskWidth, maskHeight, vectorGroups } = artwork ?? {};
+  const sourcePaths = useMemo(() => (rows || outline) ?
+    artworkSourcePaths({ rows, outline, maskWidth, maskHeight, vectorGroups }) : [],
+  [rows, outline, maskWidth, maskHeight, vectorGroups]);
+  const shownArtwork = artworkDrag ?? artwork;
+  const exactArtwork = artworkDrag ? null : artworkPreview;
+  const artworkCenter = shownArtwork && screen(shownArtwork.u, shownArtwork.v);
+  const artworkHalfHeight = shownArtwork ? artworkHeight(shownArtwork) / 2 : 0;
   const focused = parts.find(p => p.id === selectedId && p.face === face) ?? null;
   const focusedScreen = focused ? screen(focused.u, focused.v) : null;
   const inFace = parts.filter(p => p.face === face);
@@ -156,12 +164,14 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     dragging.current = { kind: 'board', id: board.id, offU: board.x - raw.u, offV: board.z - raw.v };
     svgRef.current?.setPointerCapture(e.pointerId);
   };
-  const startArtworkDrag = e => {
+  const startArtworkDrag = (e, resize = false) => {
     if (e.button !== 0) return;
-    e.preventDefault(); e.stopPropagation();
+    e.stopPropagation();
+    e.currentTarget.focus();
+    e.preventDefault();
     const p = toLocal(e);
     const raw = modelCoords(p.u, p.v);
-    dragging.current = { kind: 'artwork', offU: artwork.u - raw.u, offV: artwork.v - raw.v };
+    dragging.current = { kind: 'artwork', start: artwork, raw, resize, pointerId: e.pointerId };
     svgRef.current?.setPointerCapture(e.pointerId);
   };
   const updateDrag = e => {
@@ -169,11 +179,17 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     const screenPoint = toLocal(e);
     const p = modelCoords(screenPoint.u, screenPoint.v);
     if (dragging.current.kind === 'artwork') {
-      const { offU, offV } = dragging.current;
-      const { u, v } = fitArtwork({ ...artwork, u: round1(p.u + offU), v: round1(p.v + offV) }, preset);
-      const position = { u, v };
-      dragging.current.position = position;
-      setArtworkDrag(position);
+      const { start, raw, resize, pointerId } = dragging.current;
+      if (e.pointerId !== pointerId) return;
+      const du = p.u - raw.u;
+      const dv = p.v - raw.v;
+      const aspect = artworkHeight(start) / start.width;
+      const patch = resize ? { width: round1(start.width + 2 * (du + (flipped ? -dv : dv) * aspect) / (1 + aspect ** 2)) } :
+        { u: round1(start.u + du), v: round1(start.v + dv) };
+      const next = fitArtwork({ ...start, ...patch }, preset);
+      const changed = next.u !== start.u || next.v !== start.v || next.width !== start.width;
+      dragging.current.patch = changed ? { u: next.u, v: next.v, width: next.width } : null;
+      setArtworkDrag(changed ? next : null);
       return;
     }
     if (dragging.current.kind === 'board') {
@@ -192,9 +208,10 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
   };
   const endDrag = event => {
     const drag = dragging.current;
+    if (drag?.kind === 'artwork' && event.pointerId !== drag.pointerId) return;
     dragging.current = null;
     if (drag?.kind === 'artwork') {
-      if (event.type === 'pointerup' && drag.position) onArtworkMove(drag.position);
+      if (event.type === 'pointerup' && drag.patch) onArtworkChange(drag.patch);
       setArtworkDrag(null);
     }
     setSnaps(null);
@@ -206,7 +223,16 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     event.stopPropagation();
     const step = event.shiftKey ? 5 : 0.5;
     const { u, v } = modelCoords(move[0] * step, move[1] * step);
-    onArtworkMove({ u: artwork.u + u, v: artwork.v + v });
+    onArtworkChange({ u: artwork.u + u, v: artwork.v + v });
+  };
+  const resizeArtworkWithKey = event => {
+    const direction = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key];
+    if (!direction && event.key !== 'Home' && event.key !== 'End') return;
+    event.preventDefault();
+    event.stopPropagation();
+    const width = direction ? artwork.width + direction * (event.shiftKey ? 5 : 0.5) :
+      event.key === 'Home' ? 1 : preset.w;
+    onArtworkChange({ width: round1(width) });
   };
   const e = focused ? faceScreenClearances(focused, d, flipped) : null;
   const neighbor = focused ? nearestNeighbor(focused, parts) : null;
@@ -229,16 +255,19 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
         <g clipPath={`url(#${defId}-clip)`}>
           <rect x={-d.width/2} y={-d.height/2} width={d.width} height={d.height} fill={`url(#${defId}-grid)`} />
           {grid}
-          {face === 'top' && artwork && <g transform={flipped ? 'scale(1 -1)' : undefined}>
-            <g transform={artworkDrag ? `translate(${artworkDrag.u - artwork.u} ${artworkDrag.v - artwork.v})` : undefined}>
-              <rect className="artwork-drag-frame" x={artwork.u - artwork.width / 2} y={artwork.v - artworkHeight(artwork) / 2}
-                width={artwork.width} height={artworkHeight(artwork)} tabIndex={0} role="button" aria-label="상판 이미지 위치 이동"
-                onPointerDown={startArtworkDrag} onKeyDown={moveArtworkWithKey}>
+          {face === 'top' && shownArtwork && <g transform={flipped ? 'scale(1 -1)' : undefined}>
+              <rect className="artwork-drag-frame" x={shownArtwork.u - shownArtwork.width / 2} y={shownArtwork.v - artworkHalfHeight}
+                width={shownArtwork.width} height={2 * artworkHalfHeight} tabIndex={0} role="button" aria-label="상판 이미지 위치 이동"
+                onPointerDown={e => startArtworkDrag(e)} onKeyDown={moveArtworkWithKey}>
                 <title>드래그 또는 방향키로 이미지 이동</title>
               </rect>
-              {artworkPreview?.path && <path aria-label="상판 이미지" d={artworkPreview.path} fill={artwork.color} fillRule="evenodd" pointerEvents="none" />}
-              {artworkPreview?.thinPath && <path aria-label="노즐보다 가는 영역" d={artworkPreview.thinPath} fill="#d32232" fillRule="evenodd" pointerEvents="none" />}
-            </g>
+              {exactArtwork ? <g pointerEvents="none">
+                {exactArtwork.path && <path aria-label="상판 이미지" d={exactArtwork.path} fill={artwork.color} fillRule="evenodd" />}
+                {exactArtwork.thinPath && <path aria-label="노즐보다 가는 영역" d={exactArtwork.thinPath} fill="#d32232" fillRule="evenodd" />}
+              </g> : <g aria-label="상판 이미지 배치" pointerEvents="none" fill={artwork.color}
+                transform={`translate(${shownArtwork.u} ${shownArtwork.v}) scale(${shownArtwork.width})`}>
+                {sourcePaths.map(({ path, fillRule }, index) => <path key={index} d={path} fillRule={fillRule} />)}
+              </g>}
           </g>}
           {face === 'top' && boards.map(board => {
             const shown = screen(board.x, board.z);
@@ -308,6 +337,17 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
             </g>;
           })}
         </g>
+        {face === 'top' && shownArtwork && <g className="artwork-resize-handle" tabIndex={0}
+          role="slider" aria-label="상판 이미지 너비 조절" aria-valuemin={1}
+          aria-valuemax={fitArtwork({ ...artwork, width: preset.w }, preset).width} aria-valuenow={shownArtwork.width}
+          aria-valuetext={`${round1(shownArtwork.width)} mm`}
+          transform={`translate(${artworkCenter.u + shownArtwork.width / 2} ${artworkCenter.v + artworkHalfHeight})`}
+          onPointerDown={e => startArtworkDrag(e, true)} onKeyDown={resizeArtworkWithKey}>
+          <title>드래그 또는 방향키로 이미지 크기 조절</title>
+          <rect x="0" y="0" width="8" height="8" fill="transparent" />
+          <rect className="artwork-resize-knob" x="0" y="0" width="5.2" height="5.2" rx=".7" />
+          <path d="M 1.5 1.5 L 3.7 3.7 M 2.25 3.7 H 3.7 V 2.25" />
+        </g>}
         {datumY !== null && <g className="lid-datum" pointerEvents="none">
           <line x1={-d.width/2} y1={datumY} x2={d.width/2} y2={datumY} />
           <text x={-d.width/2 + 2} y={flipped ? datumY - 2 : datumY + 4}>하판 접합 기준 Y=0</text>
@@ -389,8 +429,6 @@ function ArtworkWarning({ path, thinPath, preset, height }) {
 
 function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, onFace, boards, selectedBoardId, onBoardSelect, showCornerFill, showParts, cadAssets, artwork, showArtworkWarning }) {
   const artworkGeometry = model?.artwork?.mesh?.geometry;
-  const smoothArtwork = useMemo(() => artworkGeometry && toCreasedNormals(artworkGeometry, Math.PI / 3), [artworkGeometry]);
-  useEffect(() => () => smoothArtwork?.dispose(), [smoothArtwork]);
   if (!model?.shell || !model?.lid) return null;
   const selected = parts.find(p => p.id === selectedId);
   const clickShell = e => {
@@ -438,7 +476,7 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
       <meshStandardMaterial color={board.id === selectedBoardId ? '#6bdfaa' : '#27946f'}
         roughness={.6} metalness={.12} transparent opacity={.94} side={THREE.DoubleSide} />
     </mesh>)}
-    {smoothArtwork && artwork && <mesh name="panel-artwork" geometry={smoothArtwork}>
+    {artworkGeometry && artwork && <mesh name="panel-artwork" geometry={artworkGeometry}>
       <meshStandardMaterial color={artwork.color} roughness={0.7} />
     </mesh>}
     {showArtworkWarning && model.artwork?.thinPath && artwork &&
@@ -744,8 +782,6 @@ export default function App() {
   const [selectedId, setSelectedId] = useState('foot-1');
   const [notification, setNotification] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [model, setModel] = useState(null);
-  const [computing, setComputing] = useState(true);
   const fileRef = useRef(null);
   const preset = getPreset(settings.enclosure);
   const artwork = useMemo(() => artworkDraft && fitArtwork(artworkDraft, preset), [artworkDraft, preset]);
@@ -864,51 +900,32 @@ export default function App() {
     catch { /* Browser may disallow local storage; JSON export still works. */ }
   }, [settings, parts, boards, artwork]);
 
-  const artworkKey = useMemo(() => artwork && JSON.stringify([
+  const artworkSourceKey = useMemo(() => artwork && JSON.stringify([
     artwork.rows, artwork.outline, artwork.maskWidth, artwork.maskHeight, artwork.vectorGroups,
-    artwork.u, artwork.v, artwork.width, artwork.relief, artwork.nozzle, artwork.thinMode,
-  ]), [artwork]);
-  const modelKey = useMemo(() => JSON.stringify({
+  ]), [artwork?.rows, artwork?.outline, artwork?.maskWidth, artwork?.maskHeight, artwork?.vectorGroups]);
+  const cuts = useMemo(() => parts.map(({ face, u, v, hole }) => ({ face, u, v, hole })), [parts]);
+  const topCuts = useMemo(() => cuts.filter(part => part.face === 'top'), [cuts]);
+  const caseKey = JSON.stringify({
     enclosure: settings.enclosure, closure: settings.closure,
     wall: settings.wall, lidThickness: settings.lidThickness,
     magnetDiameter: settings.magnetDiameter, magnetDepth: settings.magnetDepth,
-    magnetTolerance: settings.magnetTolerance, parts,
-    artwork: artworkKey,
-  }), [settings, parts, artworkKey]);
-  useEffect(() => {
-    let canceled = false;
-    setComputing(true);
-    const timeout = setTimeout(async () => {
-      let shell = null, lid = null, graphic = null;
-      try {
-        shell = await buildShell(preset, settings, parts);
-        lid = await buildLid(preset, settings);
-        if (artwork) graphic = await buildArtwork(preset, parts, artwork, { preview: true });
-        if (canceled) {
-          shell.geometry.dispose(); lid.geometry.dispose();
-          graphic?.mesh?.geometry.dispose();
-        } else {
-          setModel({ shell, lid, artwork: graphic, key: modelKey, error: null });
-          setComputing(false);
-        }
-      } catch (e) {
-        if (shell) shell.geometry.dispose();
-        if (lid) lid.geometry.dispose();
-        graphic?.mesh?.geometry.dispose();
-        if (!canceled) {
-          setModel({ key: modelKey, shell: null, lid: null, error: e.message });
-          setComputing(false);
-        }
-      }
-    }, 180);
-    return () => { canceled = true; clearTimeout(timeout); };
-  // modelKey deliberately excludes rendering-only display preferences.
-  }, [modelKey]);
-  useEffect(() => () => {
-    model?.shell?.geometry.dispose();
-    model?.lid?.geometry.dispose();
-    model?.artwork?.mesh?.geometry.dispose();
-  }, [model]);
+    magnetTolerance: settings.magnetTolerance, parts: cuts,
+  });
+  const artworkKey = artwork && JSON.stringify([
+    settings.enclosure, topCuts, artwork.u, artwork.v, artwork.width, artwork.relief, artwork.nozzle, artwork.thinMode,
+  ]);
+  const casePreview = useMeshPreview('case', caseKey, { preset, settings, parts: cuts });
+  // The source key is independent of placement, so pointer edits never retrace the image.
+  const graphicKey = artwork && artworkKey + artworkSourceKey;
+  const graphicPreview = useMeshPreview('artwork', graphicKey, { preset, parts: topCuts, artwork });
+  const artworkPreview = graphicPreview?.key === graphicKey ? graphicPreview.artwork : null;
+  const computing = casePreview?.key !== caseKey || Boolean(artwork && graphicPreview?.key !== graphicKey);
+  const model = {
+    shell: casePreview?.shell,
+    lid: casePreview?.lid,
+    artwork: artworkPreview ?? (artwork && graphicPreview?.enclosure === preset.code ? graphicPreview.artwork : null),
+    error: (casePreview?.key === caseKey && casePreview.error) || (graphicPreview?.key === graphicKey && graphicPreview.error),
+  };
 
   const updatePart = (id, patch) => setParts(list => list.map(p => p.id === id ? { ...p, ...patch } : p));
   const updateBoard = (id, patch) => setBoards(list => list.map(b => b.id === id ? { ...b, ...patch } : b));
@@ -1037,7 +1054,6 @@ export default function App() {
     }, 50);
   };
   const currentParts = parts.filter(p => p.face === activeFace);
-  const artworkPreview = model?.key === modelKey ? model.artwork : null;
   useEffect(() => {
     const onKey = e => {
       if ((!selectedId && !selectedBoardId) || e.altKey || e.metaKey || e.ctrlKey) return;
@@ -1105,13 +1121,13 @@ export default function App() {
               <button onClick={() => artworkInput.current?.click()}><ImagePlus size={16} />{artwork ? '이미지 교체' : '이미지 추가'}</button>
               <button className={`guides-toggle ${settings.showDimensions ? 'active' : ''}`} onClick={() => setSettings(s => ({ ...s, showDimensions: !s.showDimensions }))} title="거리 가이드 표시 전환">{settings.showDimensions ? <Eye size={16} /> : <EyeOff size={16} />}</button>
             </div>
-            <FaceDiagram settings={settings} parts={parts} face={activeFace} selectedId={selectedId} onSelect={selectPart} onMove={updatePart} showGuides={settings.showDimensions} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} onBoardMove={dragBoard} artwork={artwork} artworkPreview={artworkPreview} onArtworkMove={replaceArtwork} />
+            <FaceDiagram settings={settings} parts={parts} face={activeFace} selectedId={selectedId} onSelect={selectPart} onMove={updatePart} showGuides={settings.showDimensions} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} onBoardMove={dragBoard} artwork={artwork} artworkPreview={artworkPreview} onArtworkChange={replaceArtwork} />
             <div className="panel-footnote"><span>{FACE_LABELS[activeFace]} / {currentParts.length}개 부품</span><span className="mono">{faceSize(settings.enclosure, activeFace).width.toFixed(1)} × {faceSize(settings.enclosure, activeFace).height.toFixed(1)} mm</span></div>
           </section>
           <section className="model-panel">
             <div className="panel-top"><div><span className="panel-index">B / 3D PREVIEW</span><h2>실시간 3D 모델</h2></div><div className="panel-top-icon"><Box size={18} /></div></div>
             <div className="model-toolbar"><button onClick={() => setSettings(s => ({ ...s, showLid: !s.showLid }))} className={settings.showLid ? 'active' : ''}>{settings.showLid ? <Eye size={15} /> : <EyeOff size={15} />} 하판</button><button disabled={!settings.showLid} onClick={() => setSettings(s => ({ ...s, exploded: !s.exploded }))} className={settings.exploded ? 'active' : ''}><Layers3 size={15} /> 분해도</button><button onClick={() => setSettings(s => ({ ...s, xray: !s.xray }))} className={settings.xray ? 'active' : ''}><Eye size={15} /> 내부 보기</button><button type="button" title="케이스 전체를 180° 뒤집어 하판이 위로 오도록 표시합니다 (STL/3MF에는 영향 없음)" aria-pressed={!!settings.flipPreview} onClick={() => setSettings(s => ({ ...s, flipPreview: !s.flipPreview }))} className={settings.flipPreview ? 'active' : ''}><RotateCcw size={15} /> {settings.flipPreview ? '원위치' : '하판 위로'}</button><div className="model-toolbar-hint">ORBIT / ZOOM</div></div>
-            <ModelPreview model={model} computing={computing || model?.key !== modelKey} settings={settings} preset={preset} parts={parts} selectedId={selectedId} onSelect={selectPart} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={artwork?.thinMode === 'warn' || showThickenWarning} onToggleXray={() => setSettings(previous => ({...previous, xray: !previous.xray}))} />
+            <ModelPreview model={model} computing={computing} settings={settings} preset={preset} parts={parts} selectedId={selectedId} onSelect={selectPart} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={Boolean(artworkPreview && (artwork?.thinMode === 'warn' || showThickenWarning))} onToggleXray={() => setSettings(previous => ({...previous, xray: !previous.xray}))} />
             <div className="panel-footnote"><span>CSG / 실제 관통 홀 반영</span><span className="mono">MM · STL READY</span></div>
           </section>
         </div>
@@ -1132,7 +1148,7 @@ export default function App() {
               <option value="thicken">선택한 노즐에 맞게 굵게</option>
             </select></label>
           </div>
-          <p>2D 상판에서 이미지를 드래그하거나 중심 좌표를 입력해 배치할 수 있습니다.</p>
+          <p>2D 상판에서 이미지 안쪽을 드래그하면 이동하고, 오른쪽 아래 모서리의 핸들을 드래그하면 크기가 바뀝니다.</p>
           {artworkPreview?.clipped && <p role="status">상판에 남은 이미지가 없습니다. 위치나 너비를 바꿔 주세요.</p>}
           {artworkPreview?.removed && <p role="status">선택한 노즐 기준으로 가는 영역을 미리보기와 3MF에서 제외합니다.</p>}
           {artworkPreview?.thickened && <p role="status">가는 영역을 굵게 보정했습니다. 3MF에도 적용됩니다.</p>}

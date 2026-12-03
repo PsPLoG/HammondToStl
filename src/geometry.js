@@ -31,7 +31,7 @@ let kernelPromise;
 function solidKernel() {
   kernelPromise ??= (async () => {
     const options = {};
-    if (typeof window !== 'undefined') {
+    if (typeof self !== 'undefined') {
       const { default: wasmUrl } = await import('manifold-3d/manifold.wasm?url');
       options.locateFile = () => wasmUrl;
     }
