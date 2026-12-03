@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_PARTS, DEFAULT_SETTINGS, ENCLOSURES } from '../src/presets.js';
-import { faceSize, edgeDistances, layoutIssues, moveWithSnap, distribute, partWorld, safePosition, issueForPart, assemblyIssues } from '../src/layout.js';
+import { faceSize, edgeDistances, layoutIssues, moveWithSnap, distribute, partWorld, overlappingHoles, safePosition, issueForPart, assemblyIssues } from '../src/layout.js';
 
 const settings = { ...DEFAULT_SETTINGS };
 
@@ -79,4 +79,17 @@ test('magnet pocket depth must leave a printable floor', () => {
 test('rounded top corners reject otherwise in-bounds hole footprints', () => {
   const p = {id:'corner',face:'top',hole:3,keepout:5,u:24.75,v:50.7};
   assert.ok(issueForPart(p, [p], settings));
+});
+
+test('drill overlap follows the intersection of actual hole sizes on the same face', () => {
+  const a = { id: 'a', face: 'top', u: 0, v: 0, hole: 10 };
+  const b = { ...a, id: 'b', u: 6, hole: 8 };
+  const [overlap] = overlappingHoles([a, b]);
+  assert.ok(overlap.points.every(([u, v]) => Math.hypot(u, v) <= 5 + 1e-8 && Math.hypot(u - 6, v) <= 4 + 1e-8));
+  assert.ok(overlap.points.some(([u]) => Math.abs(u - 2) < 1e-8));
+  assert.ok(overlap.points.some(([u]) => Math.abs(u - 5) < 1e-8));
+  assert.deepEqual(overlappingHoles([a, { ...b, u: 9 }]), []);
+  assert.deepEqual(overlappingHoles([a, { ...b, face: 'left' }]), []);
+  const [nested] = overlappingHoles([a, { ...b, u: 0 }]);
+  assert.ok(nested.points.every(([u, v]) => Math.abs(Math.hypot(u, v) - 4) < 1e-8));
 });

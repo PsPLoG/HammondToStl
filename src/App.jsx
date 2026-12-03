@@ -11,7 +11,7 @@ import {
 import { COMPONENTS, DEFAULT_PARTS, DEFAULT_SETTINGS, ENCLOSURES, FACES, getPreset } from './presets.js';
 import {
   mm, round1, clamp, faceSize, safePosition, moveWithSnap, layoutIssues,
-  issueForPart, edgeDistances, nearestNeighbor, distribute, findOpenSpot, partMount, partWorld, assemblyIssues,
+  issueForPart, edgeDistances, nearestNeighbor, distribute, findOpenSpot, overlappingHoles, partMount, partWorld, assemblyIssues,
 } from './layout.js';
 import { buildShell, buildLid, buildArtwork, modelToSTL, export3MF, downloadBlob, FASTENER_SPEC, makeCornerWebGeometry } from './geometry.js';
 import { getFastenerLayout, getCornerWebs, interiorCompliance } from './fasteners.js';
@@ -105,7 +105,7 @@ function SegmentedTabs({ items, value, onChange, dense = false }) {
   </div>;
 }
 
-function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, showGuides, boards, selectedBoardId, onBoardSelect, onBoardMove, artwork, artworkPreview, onArtworkChange }) {
+function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, showGuides, boards, selectedBoardId, onBoardSelect, onBoardMove, artwork, artworkPreview, onArtworkChange, overlaps, invalidParts }) {
   const svgRef = useRef(null);
   const dragging = useRef(null);
   const [snaps, setSnaps] = useState(null);
@@ -319,15 +319,18 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
           {inFace.map(p => {
             const meta = COMPONENTS[p.type];
             const active = focused?.id === p.id;
-            const invalid = !!issueForPart(p, parts, settings);
+            const invalid = invalidParts.has(p.id);
             return <g key={p.id} onPointerDown={ev => startDrag(ev, p)} role="button" aria-label={`${meta.label} 선택 및 드래그`} className={`component-marker ${active ? 'selected' : ''}`}>
               <circle cx={p.u} cy={p.v} r={p.keepout/2} fill={invalid ? '#ffe0df' : meta.color} fillOpacity={active ? 0.28 : 0.16} stroke={invalid ? '#de6660' : active ? '#1d8077' : '#849e9e'} strokeWidth={active ? 0.65 : 0.3} strokeDasharray={active ? '0' : '1.4 1.1'} />
-              <circle cx={p.u} cy={p.v} r={p.hole/2} fill={invalid ? '#8e3e3e' : '#273b43'} stroke={active ? '#a8ef90' : '#fff'} strokeWidth={active ? 0.75 : 0.45} />
+              <circle cx={p.u} cy={p.v} r={p.hole/2} fill="#273b43" stroke={invalid ? '#ef555b' : active ? '#a8ef90' : '#fff'} strokeWidth={active || invalid ? 0.75 : 0.45} />
               <circle cx={p.u} cy={p.v} r={Math.max(5, p.keepout/2)} fill="transparent" />
               <text x={p.u} y={p.v+1.1} textAnchor="middle" fill="white" fontWeight="800" fontSize={Math.min(3.2, p.hole*0.43)} pointerEvents="none">{meta.short === 'FOOT' ? 'FS' : meta.short === 'TOGGLE' ? 'T' : meta.short.slice(0,2)}</text>
               {active && <circle cx={p.u} cy={p.v} r={p.keepout/2 + 1.65} fill="none" stroke="#288b7e" strokeWidth=".35" strokeDasharray="1.1 1.2" pointerEvents="none" />}
             </g>;
           })}
+          {overlaps.filter(overlap => overlap.part.face === face).map(({ id, points }) =>
+            <polygon key={id} aria-label="겹친 홀 영역" points={points.map(point => point.join(',')).join(' ')}
+              fill="#ed233b" pointerEvents="none" />)}
         </g>
         {face === 'top' && shownArtwork && <g className="artwork-resize-handle" tabIndex={0}
           role="slider" aria-label="가공 이미지 너비 조절" aria-valuemin={1}
@@ -421,7 +424,22 @@ function ArtworkWarning({ path, thinPath, preset, height, onLid }) {
   </mesh>;
 }
 
-function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, onFace, boards, selectedBoardId, onBoardSelect, showCornerFill, showParts, cadAssets, artwork, showArtworkWarning, wire }) {
+function HoleOverlap({ overlap, preset, settings, lidOffset }) {
+  const { part, thickness } = partMount(overlap.part, settings);
+  const vertices = overlap.points.flatMap(([u, v]) => partWorld({ ...part, u, v }, preset, thickness, thickness / 2 + 0.06).position);
+  const reverse = ['top', 'lid', 'left', 'front'].includes(part.face);
+  const indices = Array.from({ length: overlap.points.length - 2 }, (_, i) =>
+    reverse ? [0, i + 2, i + 1] : [0, i + 1, i + 2]).flat();
+  return <mesh name="hole-overlap" position={[0, part.face === 'lid' ? lidOffset : 0, 0]} renderOrder={12} raycast={() => null}>
+    <bufferGeometry>
+      <bufferAttribute attach="attributes-position" args={[new Float32Array(vertices), 3]} />
+      <bufferAttribute attach="index" args={[new Uint16Array(indices), 1]} />
+    </bufferGeometry>
+    <meshBasicMaterial color="#ed233b" depthWrite={false} transparent opacity={0.9} depthTest={false} />
+  </mesh>;
+}
+
+function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, onFace, boards, selectedBoardId, onBoardSelect, showCornerFill, showParts, cadAssets, artwork, showArtworkWarning, wire, overlaps, invalidParts }) {
   const artworkGeometry = model?.artwork?.mesh?.geometry;
   if (!model?.shell || !model?.lid) return null;
   const onLid = settings.mountingPanel === 'lid';
@@ -444,13 +462,14 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
     const orientation = new THREE.Quaternion().setFromEuler(new THREE.Euler(...rotation))
       .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2));
     const selected = source.id === selectedId;
+    const invalid = invalidParts.has(source.id);
     const select = e => { e.stopPropagation(); onSelect(source.id); onFace(source.face, true); };
     const labelPosition = selected ? partWorld(part, preset, thickness, thickness / 2 + 6.5).position : null;
     return <group key={source.id} position={[0, mountedOnLid ? lidOffset : 0, 0]}>
       {showParts && <MountedPart part={source} preset={preset} wall={thickness} onLid={mountedOnLid} asset={cadAssets[source.id]} />}
-      <mesh position={position} quaternion={orientation} onClick={select}>
-        <torusGeometry args={[source.hole / 2 + 1.1, selected ? 0.62 : 0.35, 7, 32]} />
-        <meshBasicMaterial color={selected ? '#baff78' : '#72c1b6'} transparent opacity={selected ? 1 : .56} depthWrite={false} />
+      <mesh name={invalid ? 'hole-warning' : undefined} position={position} quaternion={orientation} onClick={select}>
+        <torusGeometry args={[source.hole / 2 + 1.1, selected || invalid ? 0.62 : 0.35, 7, 32]} />
+        <meshBasicMaterial color={invalid ? '#ed233b' : selected ? '#baff78' : '#72c1b6'} transparent opacity={selected || invalid ? 1 : .56} depthWrite={false} />
       </mesh>
       {selected && <Html position={labelPosition} center zIndexRange={[10, 0]} style={{ pointerEvents: 'none' }}>
         <div className="three-label">{COMPONENTS[source.type].short} <b>Ø {source.hole.toFixed(1)}</b></div>
@@ -486,6 +505,8 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
           height={onLid ? -settings.lidThickness - artwork.relief : preset.h + artwork.relief} />}
     </group>}
     {parts.map(renderPart)}
+    {overlaps.filter(({ part }) => !onLid || settings.showLid || part.face !== 'top').map(overlap =>
+      <HoleOverlap key={overlap.id} overlap={overlap} preset={preset} settings={settings} lidOffset={lidOffset} />)}
   </>;
 }
 
@@ -502,7 +523,7 @@ function PreviewOrbit({ preset, flipped }) {
   return <OrbitControls ref={controlsRef} makeDefault enableDamping minDistance={50} maxDistance={470} maxPolarAngle={Math.PI * 0.88} />;
 }
 
-function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, onFace, computing, boards, selectedBoardId, onBoardSelect, cadAssets, onToggleXray, artwork, showArtworkWarning }) {
+function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, onFace, computing, boards, selectedBoardId, onBoardSelect, cadAssets, onToggleXray, artwork, showArtworkWarning, overlaps, invalidParts }) {
   const [cameraReset, setCameraReset] = useState(0);
   const onLid = settings.mountingPanel === 'lid';
   const [wire, setWire] = useState(false);
@@ -524,13 +545,13 @@ function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, on
         <ambientLight intensity={1.55} />
         <directionalLight position={[110, 170, 90]} intensity={2.4} />
         <directionalLight position={[-100, 50, -80]} intensity={0.9} />
-        <VisibleModel model={model} preset={preset} settings={settings} parts={parts} selectedId={selectedId} onSelect={onSelect} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={onBoardSelect} showCornerFill={showCornerFill} showParts={showParts} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={showArtworkWarning} wire={wire} />
+        <VisibleModel model={model} preset={preset} settings={settings} parts={parts} selectedId={selectedId} onSelect={onSelect} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={onBoardSelect} showCornerFill={showCornerFill} showParts={showParts} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={showArtworkWarning} wire={wire} overlaps={overlaps} invalidParts={invalidParts} />
         <gridHelper args={[Math.max(200, preset.l * 2), 20, '#9db4b3', '#cedbd9']} position={[0, onLid ? preset.h + 21 : -21, 0]} />
         <PreviewOrbit key={`${onLid}:${cameraReset}`} preset={preset} flipped={onLid} />
       </Canvas>
     </div>
     {model?.error && <div className="preview-error"><AlertTriangle size={15} /> {model.error}</div>}
-    <div className="preview-bottom"><span>드래그로 회전 · 휠로 확대</span><span>{showParts ? '실제 CAD ' + parts.filter(p => p.type === 'led' || !!cadAssets[p.id]).length + '/' + parts.length + '개 표시 · 내부 보기로 케이스 안쪽 확인' : '부품 모델 숨김'}</span></div>
+    <div className="preview-bottom"><span>드래그로 회전 · 휠로 확대</span><span>{showParts ? '3D 부품 ' + parts.filter(p => p.type === 'led' || p.type === 'dcJack' || !!cadAssets[p.id]).length + '/' + parts.length + '개 표시 · 내부 보기로 케이스 안쪽 확인' : '부품 모델 숨김'}</span></div>
   </div>;
 }
 
@@ -710,16 +731,17 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
         <NumberField label="관통 홀 Ø" value={selected.hole} min={1} max={32} onCommit={hole => onUpdate(selected.id, { hole, keepout: Math.max(hole, selected.keepout) })} />
         <NumberField label="간섭 영역 Ø" value={selected.keepout} min={selected.hole} max={45} onCommit={keepout => onUpdate(selected.id, { keepout })} />
       </div><p className="micro-help">간섭 영역은 너트·와셔·부품 몸체가 차지하는 공간입니다.</p></div>
-      <div className="inspector-section"><h4><Box size={15} /> 원본 3D CAD 모델만 표시</h4>
+      <div className="inspector-section"><h4><Box size={15} /> 3D 부품 모델</h4>
         {selected.type === 'audioJack' && (selected.jackType === 'box' || selected.jackType === 'turtle') && !cadAssets[selected.id] &&
           <div className="cad-legacy-hint"><p className="micro-help">이 부품은 정확한 CAD가 연결되지 않아 3D에서 숨겨져 있습니다. 아래 버튼을 누르면 <b>다른 제품임을 명시한 실제 CAD 모델</b>로 전환할 수 있습니다.</p>
           <button type="button" onClick={() => { onUpdate(selected.id, setJackVariant(selected, selected.jackType === 'box' ? 'box-amphenol' : 'turtle-pj609ba')); onRemoveCad(selected.id); }}>
             {selected.jackType === 'box' ? 'Amphenol 실물 박스잭 STEP 사용' : 'HOOYA 실물 6핀 잭 VRML 사용'}
           </button></div>}
-        <p className="micro-help">직접 만든 근사 모형은 사용하지 않습니다. STEP/STP, IGES/IGS, BREP, STL, OBJ, GLB, WRL/VRML 원본만 불러옵니다.</p>
-        {!cadAssets[selected.id] && selected.type !== 'led' && <p className="micro-help">3D CAD 미연결: 부품 모형을 표시하지 않습니다. (홀은 그대로 표시)</p>}
+        <p className="micro-help">STEP/STP, IGES/IGS, BREP, STL, OBJ, GLB, WRL/VRML 파일을 불러올 수 있습니다.</p>
+        {!cadAssets[selected.id] && selected.type === 'dcJack' && <p className="micro-help">기본 모델은 M12 패널형 DC 잭 참고 모델입니다.</p>}
+        {!cadAssets[selected.id] && !['led', 'dcJack'].includes(selected.type) && <p className="micro-help">3D CAD 미연결: 부품 모형을 표시하지 않습니다. (홀은 그대로 표시)</p>}
         <select className="cad-select" value={cadAssets[selected.id]?.id || ''} disabled={!!cadLoading[selected.id]} onChange={event => event.target.value ? onCatalogCad(selected, event.target.value) : onRemoveCad(selected.id)}>
-          <option value="">CAD 없음 — 3D 모형 숨김</option>
+          <option value="">{['led', 'dcJack'].includes(selected.type) ? '기본 참고 모델' : 'CAD 없음 — 3D 모형 숨김'}</option>
           {cadAssets[selected.id]?.id === 'local' && <option value="local">{cadAssets[selected.id].label}</option>}
           {(CAD_CATALOG[selected.type] || []).filter(entry => selected.type !== 'audioJack' || !entry.jackType || entry.jackType === selected.jackType).map(entry => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
         </select>
@@ -794,6 +816,8 @@ export default function App() {
     ...checkImportedCadBoards(parts, boards, preset, settings, cadAssets),
   ], [parts, boards, preset, settings.wall, settings.lidThickness, settings.mountingPanel, cadAssets]);
   const issues = useMemo(() => [...layoutIssues(parts, settings), ...assemblyIssues(settings), ...pcbIssues, ...referenceCollisions], [parts, settings, pcbIssues, referenceCollisions]);
+  const overlaps = useMemo(() => overlappingHoles(parts), [parts]);
+  const invalidParts = useMemo(() => new Set(issues.map(issue => issue.id)), [issues]);
   const selected = parts.find(p => p.id === selectedId) ?? null;
   const selectedBoard = boards.find(b => b.id === selectedBoardId) ?? null;
   const selectPart = id => { setSelectedId(id); setSelectedBoardId(null); };
@@ -1136,13 +1160,13 @@ export default function App() {
               <button onClick={() => artworkInput.current?.click()}><ImagePlus size={16} />{artwork ? '이미지 교체' : '이미지 추가'}</button>
               <button className={`guides-toggle ${settings.showDimensions ? 'active' : ''}`} onClick={() => setSettings(s => ({ ...s, showDimensions: !s.showDimensions }))} title="거리 가이드 표시 전환">{settings.showDimensions ? <Eye size={16} /> : <EyeOff size={16} />}</button>
             </div>
-            <FaceDiagram settings={settings} parts={parts} face={activeFace} selectedId={selectedId} onSelect={selectPart} onMove={updatePart} showGuides={settings.showDimensions} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} onBoardMove={dragBoard} artwork={artwork} artworkPreview={artworkPreview} onArtworkChange={replaceArtwork} />
+            <FaceDiagram settings={settings} parts={parts} face={activeFace} selectedId={selectedId} onSelect={selectPart} onMove={updatePart} showGuides={settings.showDimensions} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} onBoardMove={dragBoard} artwork={artwork} artworkPreview={artworkPreview} onArtworkChange={replaceArtwork} overlaps={overlaps} invalidParts={invalidParts} />
             <div className="panel-footnote"><span>{faceLabel(activeFace, settings)} / {currentParts.length}개 부품</span><span className="mono">{faceSize(settings.enclosure, activeFace).width.toFixed(1)} × {faceSize(settings.enclosure, activeFace).height.toFixed(1)} mm</span></div>
           </section>
           <section className="model-panel">
             <div className="panel-top"><div><span className="panel-index">B / 3D PREVIEW</span><h2>실시간 3D 모델</h2></div><div className="panel-top-icon"><Box size={18} /></div></div>
             <div className="model-toolbar"><button onClick={() => setSettings(s => ({ ...s, showLid: !s.showLid }))} className={settings.showLid ? 'active' : ''}>{settings.showLid ? <Eye size={15} /> : <EyeOff size={15} />} 하판</button><button disabled={!settings.showLid} onClick={() => setSettings(s => ({ ...s, exploded: !s.exploded }))} className={settings.exploded ? 'active' : ''}><Layers3 size={15} /> 분해도</button><button onClick={() => setSettings(s => ({ ...s, xray: !s.xray }))} className={settings.xray ? 'active' : ''}><Eye size={15} /> 내부 보기</button><div className="model-toolbar-hint">ORBIT / ZOOM</div></div>
-            <ModelPreview model={model} computing={computing} settings={settings} preset={preset} parts={parts} selectedId={selectedId} onSelect={selectPart} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={Boolean(artworkPreview && (artwork?.thinMode === 'warn' || showThickenWarning))} onToggleXray={() => setSettings(previous => ({...previous, xray: !previous.xray}))} />
+            <ModelPreview model={model} computing={computing} settings={settings} preset={preset} parts={parts} selectedId={selectedId} onSelect={selectPart} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={Boolean(artworkPreview && (artwork?.thinMode === 'warn' || showThickenWarning))} onToggleXray={() => setSettings(previous => ({...previous, xray: !previous.xray}))} overlaps={overlaps} invalidParts={invalidParts} />
             <div className="panel-footnote"><span>CSG / 실제 관통 홀 반영</span><span className="mono">MM · STL READY</span></div>
           </section>
         </div>

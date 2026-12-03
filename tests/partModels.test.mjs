@@ -21,12 +21,12 @@ test('hole cutter and real hardware local Y axes face outward on all sides', () 
     expected.forEach((coordinate,i) => assert.ok(Math.abs(normal.getComponent(i)-coordinate)<1e-7,face));
   }
 });
-test('no invented or primitive component models are rendered', () => {
-  for (const type of ['potentiometer','audioJack','footswitch','toggle','dcJack']) {
+test('unsupported hardware has no fallback mesh', () => {
+  for (const type of ['potentiometer','audioJack','footswitch','toggle']) {
     assert.equal(makePartReference({type,face:'top',u:0,v:0},preset,wall),null,type);
   }
 });
-test('the only built-in model comes from KiCad LED CAD triangles', () => {
+test('the LED model comes from KiCad LED CAD triangles', () => {
   const led = makePartReference({type:'led',face:'top',u:0,v:0},preset,wall);
   assert.ok(led.children.length >= 8);
   assert.ok(led.children.every(child => child.isMesh && child.geometry.index?.count > 0));
@@ -79,7 +79,7 @@ test('both third-party jack models have direct public CAD sources and distinct v
   assert.equal(turtle.jackType, 'turtle-pj609ba');
   assert.ok(box.url.endsWith('/ACJS-MHOM.stp'));
   assert.ok(turtle.url.endsWith('/jack_6.35mm_female.wrl'));
-  assert.equal(turtle.axis, '+y');
+  assert.equal(turtle.axis, '-y');
   assert.equal(DEFAULT_PARTS.find(p=>p.id==='audio-1').jackType, 'box-amphenol');
   assert.equal(DEFAULT_PARTS.find(p=>p.id==='audio-2').jackType, 'turtle-pj609ba');
 });
@@ -160,6 +160,9 @@ test('HOOYA 6-pin jack is bundled with authentic VRML triangles and does not req
     if (point.y < 1) bushing.expandByPoint(point.applyMatrix4(metal.matrixWorld));
   }
   const centre = bushing.getCenter(new THREE.Vector3());
+  const body = new THREE.Box3().setFromObject(model.children[0].children[0].children[0]);
+  assert.ok(bushing.min.x > preset.w / 2, 'the metal socket faces out');
+  assert.ok(body.max.x < preset.w / 2 + 1.1, 'the plastic housing remains inside the wall');
   const [, holeY, holeZ] = partWorld(part, preset, wall, wall / 2).position;
   assert.ok(Math.abs(centre.y - holeY) < 1e-4);
   assert.ok(Math.abs(centre.z - holeZ) < 1e-4);
@@ -192,4 +195,24 @@ test('16mm potentiometer is rotated 180 degrees in the panel plane without movin
   const v180=sample.clone().applyMatrix4(rotated.children[0].matrixWorld).sub(target);
   assert.ok(v0.clone().add(v180).length()<1e-5,'a 180 degree turn must reverse the terminal direction');
   body.geometry.dispose(); body.material.dispose();
+});
+
+test('default DC jack has a recessed socket facing out and a flange seated on the panel', () => {
+  const part = { type: 'dcJack', face: 'back', u: 4, v: 1 };
+  const model = makePartReference(part, preset, wall);
+  model.updateMatrixWorld(true);
+  const [x, y, z] = partWorld(part, preset, wall, wall / 2).position;
+  const forward = new THREE.Vector3(0, 0, 1);
+  const hit = offset => new THREE.Raycaster(new THREE.Vector3(x + offset, y, z - 7), forward)
+    .intersectObject(model)[0].point.z - z;
+  try {
+    assert.ok(Math.abs(hit(0) + 2.9) < 1e-4, 'central pin is recessed');
+    assert.ok(hit(2) > 0, 'socket opening is recessed behind the panel');
+    assert.ok(Math.abs(hit(5) + 4.5) < 1e-4, 'front rim is outside');
+    assert.ok(hit(7.5) < -2, 'flange is visible beyond the drill perimeter');
+  } finally {
+    model.traverse(node => {
+      if (node.isMesh) { node.geometry.dispose(); node.material.dispose(); }
+    });
+  }
 });

@@ -41,8 +41,8 @@ export const CAD_CATALOG = Object.freeze({
     // The original GPL-3.0 VRML and its directly converted triangles are bundled.
     // The preview no longer depends on a cross-origin request or VRML runtime parsing.
     url: './cad/hooya/jack_6.35mm_female.wrl',
-    axis: '+y', outside: 5,
-    // The bushing is centred at X=20, Z=17.12; the tip extends to Y=-1.7.
+    axis: '-y', outside: 5,
+    // The front lip is at Y=-1.7; the housing extends from the mounting plane toward +Y.
     mountPoint: [20, 3.3, 17.12],
     note: 'Public pedal PCB model of 6.35mm HOOYA PJ-609BA six-pin stereo jack. GPL-3.0 source. Not the RPJ-303 SKU.',
   }],

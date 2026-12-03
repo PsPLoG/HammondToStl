@@ -85,6 +85,37 @@ export function layoutIssues(parts, settings) {
   return parts.map(p => ({ id: p.id, error: issueForPart(p, parts, settings) })).filter(x => x.error);
 }
 
+export function overlappingHoles(parts) {
+  const overlaps = [];
+  const arc = (part, radius, start, end, steps) => Array.from({ length: steps }, (_, i) => {
+    const angle = start + (end - start) * i / steps;
+    return [part.u + radius * Math.cos(angle), part.v + radius * Math.sin(angle)];
+  });
+  for (const [i, a] of parts.entries()) {
+    for (const b of parts.slice(i + 1)) {
+      if (a.face !== b.face) continue;
+      const r = a.hole / 2;
+      const s = b.hole / 2;
+      const u = b.u - a.u;
+      const v = b.v - a.v;
+      const d = Math.hypot(u, v);
+      if (d >= r + s) continue;
+      if (d <= Math.abs(r - s)) {
+        overlaps.push({ id: a.id + '/' + b.id, part: a, points: arc(r <= s ? a : b, Math.min(r, s), 0, 2 * Math.PI, 48) });
+        continue;
+      }
+      const bearing = Math.atan2(v, u);
+      const angleA = Math.acos(clamp((d * d + r * r - s * s) / (2 * d * r), -1, 1));
+      const angleB = Math.acos(clamp((d * d + s * s - r * r) / (2 * d * s), -1, 1));
+      overlaps.push({ id: a.id + '/' + b.id, part: a, points: [
+        ...arc(a, r, bearing - angleA, bearing + angleA, 24),
+        ...arc(b, s, bearing + Math.PI - angleB, bearing + Math.PI + angleB, 24),
+      ] });
+    }
+  }
+  return overlaps;
+}
+
 export function edgeDistances(part, settings) {
   const d = faceSize(settings.enclosure, part.face);
   const r = part.keepout / 2;
