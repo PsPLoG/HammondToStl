@@ -107,6 +107,7 @@ function SegmentedTabs({ items, value, onChange, dense = false }) {
 
 function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, showGuides, boards, selectedBoardId, onBoardSelect, onBoardMove, artwork, artworkPreview, onArtworkChange, overlaps, invalidParts }) {
   const svgRef = useRef(null);
+  const artworkMoveRef = useRef(null);
   const dragging = useRef(null);
   const [snaps, setSnaps] = useState(null);
   const [artworkDrag, setArtworkDrag] = useState(null);
@@ -145,67 +146,69 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     return { u: q.x, v: q.y };
   };
   const startDrag = (e, part) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || dragging.current) return;
     e.preventDefault(); e.stopPropagation();
     onSelect(part.id);
     const raw = toLocal(e);
-    dragging.current = { kind: 'part', id: part.id, offU: part.u - raw.u, offV: part.v - raw.v };
+    dragging.current = { kind: 'part', pointerId: e.pointerId, id: part.id, offU: part.u - raw.u, offV: part.v - raw.v };
     svgRef.current?.setPointerCapture(e.pointerId);
   };
   const startBoardDrag = (e, board) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || dragging.current) return;
     e.preventDefault(); e.stopPropagation();
     onBoardSelect(board.id);
     const raw = toLocal(e);
-    dragging.current = { kind: 'board', id: board.id, offU: board.x - raw.u, offV: board.z - raw.v * depthDirection };
+    dragging.current = { kind: 'board', pointerId: e.pointerId, id: board.id, offU: board.x - raw.u, offV: board.z - raw.v * depthDirection };
     svgRef.current?.setPointerCapture(e.pointerId);
   };
   const startArtworkDrag = (e, resize = false) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || dragging.current) return;
     e.stopPropagation();
-    e.currentTarget.focus();
     e.preventDefault();
+    (resize ? e.currentTarget : artworkMoveRef.current)?.focus({ preventScroll: true });
     const raw = toLocal(e);
     dragging.current = { kind: 'artwork', start: artwork, raw, resize, pointerId: e.pointerId };
     svgRef.current?.setPointerCapture(e.pointerId);
   };
+  const artworkDragPosition = ({ start, raw, resize }, p) => {
+    const du = p.u - raw.u;
+    const dv = p.v - raw.v;
+    if (du === 0 && dv === 0) return null;
+    const aspect = artworkHeight(start) / start.width;
+    const patch = resize ? { width: round1(start.width + 2 * (du + dv * aspect) / (1 + aspect ** 2)) } :
+      { u: round1(start.u + du), v: round1(start.v + dv) };
+    const next = fitArtwork({ ...start, ...patch }, preset);
+    return next.u !== start.u || next.v !== start.v || next.width !== start.width ? next : null;
+  };
   const updateDrag = e => {
-    if (!dragging.current) return;
+    const drag = dragging.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
     const p = toLocal(e);
-    if (dragging.current.kind === 'artwork') {
-      const { start, raw, resize, pointerId } = dragging.current;
-      if (e.pointerId !== pointerId) return;
-      const du = p.u - raw.u;
-      const dv = p.v - raw.v;
-      const aspect = artworkHeight(start) / start.width;
-      const patch = resize ? { width: round1(start.width + 2 * (du + dv * aspect) / (1 + aspect ** 2)) } :
-        { u: round1(start.u + du), v: round1(start.v + dv) };
-      const next = fitArtwork({ ...start, ...patch }, preset);
-      const changed = next.u !== start.u || next.v !== start.v || next.width !== start.width;
-      dragging.current.patch = changed ? { u: next.u, v: next.v, width: next.width } : null;
-      setArtworkDrag(changed ? next : null);
+    if (drag.kind === 'artwork') {
+      setArtworkDrag(artworkDragPosition(drag, p));
       return;
     }
-    if (dragging.current.kind === 'board') {
-      const board = boards.find(b => b.id === dragging.current.id);
+    if (drag.kind === 'board') {
+      const board = boards.find(b => b.id === drag.id);
       if (!board) return;
-      const moved = movePCB(board, p.u + dragging.current.offU, p.v * depthDirection + dragging.current.offV, preset, settings);
+      const moved = movePCB(board, p.u + drag.offU, p.v * depthDirection + drag.offV, preset, settings);
       onBoardMove(board.id, { x: moved.x, z: moved.z });
       setSnaps(null);
       return;
     }
-    const target = parts.find(x => x.id === dragging.current.id);
+    const target = parts.find(x => x.id === drag.id);
     if (!target) return;
-    const moved = moveWithSnap(target, p.u + dragging.current.offU, p.v + dragging.current.offV, parts, settings, e.shiftKey);
+    const moved = moveWithSnap(target, p.u + drag.offU, p.v + drag.offV, parts, settings, e.shiftKey);
     setSnaps({ u: moved.snappedU, v: moved.snappedV });
-    onMove(dragging.current.id, { u: moved.u, v: moved.v });
+    onMove(drag.id, { u: moved.u, v: moved.v });
   };
   const endDrag = event => {
     const drag = dragging.current;
-    if (drag?.kind === 'artwork' && event.pointerId !== drag.pointerId) return;
+    if (!drag || drag.pointerId !== event.pointerId) return;
     dragging.current = null;
-    if (drag?.kind === 'artwork') {
-      if (event.type === 'pointerup' && drag.patch) onArtworkChange(drag.patch);
+    if (drag.kind === 'artwork') {
+      const next = event.type === 'pointerup' && artworkDragPosition(drag, toLocal(event));
+      if (next) onArtworkChange({ u: next.u, v: next.v, width: next.width });
       setArtworkDrag(null);
     }
     setSnaps(null);
@@ -250,8 +253,8 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
           {grid}
           {face === 'top' && shownArtwork && <g>
               <rect className="artwork-drag-frame" x={shownArtwork.u - shownArtwork.width / 2} y={shownArtwork.v - artworkHalfHeight}
-                width={shownArtwork.width} height={2 * artworkHalfHeight} tabIndex={0} role="button" aria-label="가공 이미지 위치 이동"
-                onPointerDown={e => startArtworkDrag(e)} onKeyDown={moveArtworkWithKey}>
+                width={shownArtwork.width} height={2 * artworkHalfHeight}
+                onPointerDown={e => startArtworkDrag(e)}>
                 <title>드래그 또는 방향키로 이미지 이동</title>
               </rect>
               {exactArtwork ? <g pointerEvents="none">
@@ -284,9 +287,9 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
               <circle cx={shown.u} cy={shown.v} r={settings.closure === 'screw' ? FASTENER_SPEC.screwPilot / 2 : (settings.magnetDiameter + settings.magnetTolerance) / 2} className="fastener-bore" />
             </g>;
           })}
-          <line x1={-d.width/2} y1="0" x2={d.width/2} y2="0" className="centerline" />
-          <line x1="0" y1={-d.height/2} x2="0" y2={d.height/2} className="centerline" />
-          {focused && showGuides && <>
+          <line x1={-d.width/2} y1="0" x2={d.width/2} y2="0" className="centerline" pointerEvents="none" />
+          <line x1="0" y1={-d.height/2} x2="0" y2={d.height/2} className="centerline" pointerEvents="none" />
+          {focused && showGuides && <g pointerEvents="none">
             {snaps && snaps.u !== null && <line x1={snaps.u} y1={-d.height/2} x2={snaps.u} y2={d.height/2} className="snapline" />}
             {snaps && snaps.v !== null && <line x1={-d.width/2} y1={snaps.v} x2={d.width/2} y2={snaps.v} className="snapline" />}
             <g className="measurement">
@@ -315,7 +318,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
               <line x1={focused.u} y1={focused.v} x2={focused.u} y2={datumY} />
               <text x={focused.u + 2} y={(focused.v + datumY)/2 - 1.3}>{lidDatumHeight(focused, preset).toFixed(1)} mm</text>
             </g>}
-          </>}
+          </g>}
           {inFace.map(p => {
             const meta = COMPONENTS[p.type];
             const active = focused?.id === p.id;
@@ -332,6 +335,15 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
             <polygon key={id} aria-label="겹친 홀 영역" points={points.map(point => point.join(',')).join(' ')}
               fill="#ed233b" pointerEvents="none" />)}
         </g>
+        {face === 'top' && shownArtwork && <g ref={artworkMoveRef} className="artwork-move-handle"
+          role="button" tabIndex={0} aria-label="가공 이미지 위치 이동"
+          transform={`translate(${shownArtwork.u} ${shownArtwork.v - artworkHalfHeight - 5})`}
+          onPointerDown={e => startArtworkDrag(e)} onKeyDown={moveArtworkWithKey}>
+          <title>위쪽 핸들을 드래그하거나 방향키로 이미지 이동</title>
+          <rect x="-6" y="-5" width="12" height="10" fill="transparent" />
+          <rect className="artwork-move-knob" x="-4" y="-3.5" width="8" height="7" rx="1" />
+          <path d="M -2.35 0 H 2.35 M 0 -2.35 V 2.35 M -1.45 -.85 L -2.35 0 L -1.45 .85 M 1.45 -.85 L 2.35 0 L 1.45 .85 M -.85 -1.45 L 0 -2.35 L .85 -1.45 M -.85 1.45 L 0 2.35 L .85 1.45" />
+        </g>}
         {face === 'top' && shownArtwork && <g className="artwork-resize-handle" tabIndex={0}
           role="slider" aria-label="가공 이미지 너비 조절" aria-valuemin={1}
           aria-valuemax={fitArtwork({ ...artwork, width: preset.w }, preset).width} aria-valuenow={shownArtwork.width}
@@ -810,6 +822,8 @@ export default function App() {
   const fileRef = useRef(null);
   const preset = getPreset(settings.enclosure);
   const artwork = useMemo(() => artworkDraft && fitArtwork(artworkDraft, preset), [artworkDraft, preset]);
+  const artworkFillsWidth = artwork && preset.w - 2 - artwork.width < 1e-6;
+  const artworkFillsHeight = artwork && preset.l - 2 - artworkHeight(artwork) < 1e-6;
   const pcbIssues = useMemo(() => checkPCBLayout(boards, preset, settings, getFastenerLayout(preset, settings)), [boards, preset, settings]);
   const referenceCollisions = useMemo(() => [
     ...partBoardCollisions(parts.filter(part => !cadAssets[part.id]), boards, preset, settings),
@@ -1187,7 +1201,10 @@ export default function App() {
               <option value="thicken">선택한 노즐에 맞게 굵게</option>
             </select></label>
           </div>
-          <p>2D 편집기에서 이미지 안쪽을 드래그하면 이동하고, 오른쪽 아래 모서리의 핸들을 드래그하면 크기가 바뀝니다.</p>
+          <p>2D 도면에서 이미지 위쪽 핸들로 이동하고, 오른쪽 아래 핸들로 크기를 조절합니다.</p>
+          {(artworkFillsWidth || artworkFillsHeight) && <p>{artworkFillsWidth && artworkFillsHeight
+            ? '이미지가 판을 채우고 있습니다. 크기를 줄이면 이동할 수 있습니다.'
+            : `이미지의 ${artworkFillsWidth ? '가로' : '세로'} 이동 공간이 없습니다. 크기를 줄이면 이동할 수 있습니다.`}</p>}
           {artworkPreview?.clipped && <p role="status">가공할 판에 남은 이미지가 없습니다. 위치나 너비를 바꿔 주세요.</p>}
           {artworkPreview?.removed && <p role="status">선택한 노즐 기준으로 가는 영역을 미리보기와 3MF에서 제외합니다.</p>}
           {artworkPreview?.thickened && <p role="status">가는 영역을 굵게 보정했습니다. 3MF에도 적용됩니다.</p>}

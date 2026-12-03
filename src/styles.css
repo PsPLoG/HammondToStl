@@ -531,9 +531,14 @@ button { -webkit-tap-highlight-color: transparent; }
 .artwork-warning-toggle { display:inline-flex; align-items:center; gap:6px; margin-top:6px; font-size:11px; color:#526b64; }
 .artwork-drag-frame { fill:transparent; stroke:#6a8f85; stroke-width:.35; stroke-dasharray:1.35 .85; cursor:grab; outline:none; }
 .artwork-drag-frame:active { cursor:grabbing; }
-.artwork-drag-frame:focus-visible { stroke:#237e69; stroke-width:.65; }
+.artwork-move-handle { cursor:grab; outline:none; }
+.artwork-move-handle:active { cursor:grabbing; }
 .artwork-resize-handle { cursor:nwse-resize; outline:none; }
+.artwork-move-knob,
 .artwork-resize-knob { fill:#26776a; stroke:#fff; stroke-width:.4; }
+.artwork-move-handle:hover .artwork-move-knob,
+.artwork-move-handle:focus-visible .artwork-move-knob,
 .artwork-resize-handle:hover .artwork-resize-knob,
 .artwork-resize-handle:focus-visible .artwork-resize-knob { fill:#164f46; stroke-width:.65; }
+.artwork-move-handle path,
 .artwork-resize-handle path { fill:none; stroke:#fff; stroke-width:.36; stroke-linecap:round; stroke-linejoin:round; pointer-events:none; }
