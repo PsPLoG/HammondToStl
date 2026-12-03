@@ -7,7 +7,7 @@ import { ENCLOSURES, DEFAULT_SETTINGS } from '../src/presets.js';
 test('the preview starts with the lid closed and the camera above the shell', () => {
   assert.equal(DEFAULT_SETTINGS.showLid, true);
   assert.equal(DEFAULT_SETTINGS.exploded, false);
-  assert.equal(DEFAULT_SETTINGS.flipPreview, false);
+  assert.equal(DEFAULT_SETTINGS.mountingPanel, 'top');
   const preset = ENCLOSURES['1590B'];
   assert.ok(previewCameraPose(preset).position[1] > preset.h);
 });

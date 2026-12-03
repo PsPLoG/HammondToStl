@@ -18,11 +18,11 @@ self.onmessage = async ({ data: { id, kind, preset, settings, parts, artwork } }
     if (kind === 'case') {
       const shell = (await buildShell(preset, settings, parts)).geometry;
       geometries.push(shell);
-      const lid = (await buildLid(preset, settings)).geometry;
+      const lid = (await buildLid(preset, settings, parts)).geometry;
       geometries.push(lid);
       result = { shell: serialize(shell, transfers), lid: serialize(lid, transfers) };
     } else {
-      const { mesh, ...graphic } = await buildArtwork(preset, parts, artwork, { preview: true });
+      const { mesh, ...graphic } = await buildArtwork(preset, parts, artwork, { preview: true, settings });
       let geometry;
       if (mesh) {
         geometries.push(mesh.geometry);

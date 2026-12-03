@@ -34,10 +34,11 @@ export function useMeshPreview(kind, key, inputs) {
           if (canceled || data.id !== id) return;
           if (data.error) setPreview({ key, error: data.error });
           else if (kind === 'case') {
-            setPreview({ key, shell: restore(data.result.shell), lid: restore(data.result.lid) });
+            setPreview({ key, shell: restore(data.result.shell), lid: restore(data.result.lid), mountingPanel: inputs.settings.mountingPanel });
           } else {
             const { geometry, ...graphic } = data.result;
-            setPreview({ key, artwork: { ...graphic, mesh: restore(geometry) }, enclosure: inputs.preset.code });
+            setPreview({ key, artwork: { ...graphic, mesh: restore(geometry) }, enclosure: inputs.preset.code,
+              mountingPanel: inputs.settings.mountingPanel, lidThickness: inputs.settings.lidThickness });
           }
         };
         worker.current.onerror = event => {

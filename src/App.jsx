@@ -11,7 +11,7 @@ import {
 import { COMPONENTS, DEFAULT_PARTS, DEFAULT_SETTINGS, ENCLOSURES, FACES, getPreset } from './presets.js';
 import {
   mm, round1, clamp, faceSize, safePosition, moveWithSnap, layoutIssues,
-  issueForPart, edgeDistances, nearestNeighbor, distribute, findOpenSpot, partWorld, assemblyIssues,
+  issueForPart, edgeDistances, nearestNeighbor, distribute, findOpenSpot, partMount, partWorld, assemblyIssues,
 } from './layout.js';
 import { buildShell, buildLid, buildArtwork, modelToSTL, export3MF, downloadBlob, FASTENER_SPEC, makeCornerWebGeometry } from './geometry.js';
 import { getFastenerLayout, getCornerWebs, interiorCompliance } from './fasteners.js';
@@ -28,6 +28,7 @@ import './styles.css';
 
 const STORAGE_KEY = 'pedalform_project_v1';
 const FACE_LABELS = Object.fromEntries(FACES.map(f => [f.id, f.label]));
+const faceLabel = (face, settings) => face === 'top' && settings.mountingPanel === 'lid' ? '하판' : FACE_LABELS[face];
 const FACES_SET = new Set(FACES.map(f => f.id));
 const COMP_SET = new Set(Object.keys(COMPONENTS));
 const idGen = () => (globalThis.crypto?.randomUUID?.() ?? `part-${Date.now()}-${Math.random().toString(16).slice(2)}`);
@@ -46,7 +47,8 @@ function sanitizeProject(json) {
   const s = { ...DEFAULT_SETTINGS, ...(json.settings ?? {}) };
   if (!ENCLOSURES[s.enclosure]) s.enclosure = '1590B';
   if (!['screw', 'magnet'].includes(s.closure)) s.closure = 'screw';
-  s.flipPreview = s.flipPreview === true;
+  s.mountingPanel = s.mountingPanel === 'lid' ? 'lid' : 'top';
+  delete s.flipPreview;
   s.wall = clamp(Number(s.wall) || DEFAULT_SETTINGS.wall, 2, 5);
   s.lidThickness = clamp(Number(s.lidThickness) || DEFAULT_SETTINGS.lidThickness, 2.6, 6);
   s.edgeClearance = clamp(Number(s.edgeClearance) || DEFAULT_SETTINGS.edgeClearance, 1.5, 10);
@@ -109,6 +111,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
   const [snaps, setSnaps] = useState(null);
   const [artworkDrag, setArtworkDrag] = useState(null);
   const d = faceSize(settings.enclosure, face);
+  const depthDirection = settings.mountingPanel === 'lid' ? -1 : 1;
   const preset = getPreset(settings.enclosure);
   const { rows, outline, maskWidth, maskHeight, vectorGroups } = artwork ?? {};
   const sourcePaths = useMemo(() => (rows || outline) ?
@@ -154,7 +157,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     e.preventDefault(); e.stopPropagation();
     onBoardSelect(board.id);
     const raw = toLocal(e);
-    dragging.current = { kind: 'board', id: board.id, offU: board.x - raw.u, offV: board.z - raw.v };
+    dragging.current = { kind: 'board', id: board.id, offU: board.x - raw.u, offV: board.z - raw.v * depthDirection };
     svgRef.current?.setPointerCapture(e.pointerId);
   };
   const startArtworkDrag = (e, resize = false) => {
@@ -186,7 +189,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     if (dragging.current.kind === 'board') {
       const board = boards.find(b => b.id === dragging.current.id);
       if (!board) return;
-      const moved = movePCB(board, p.u + dragging.current.offU, p.v + dragging.current.offV, getPreset(settings.enclosure), settings);
+      const moved = movePCB(board, p.u + dragging.current.offU, p.v * depthDirection + dragging.current.offV, preset, settings);
       onBoardMove(board.id, { x: moved.x, z: moved.z });
       setSnaps(null);
       return;
@@ -232,7 +235,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     <div className="diagram-wrap">
       <div className="diagram-intro"><MousePointer2 size={14} /> 드래그해 위치 지정 <span className="shortcut">Shift = 스냅 해제 · 방향키 이동</span></div>
       <svg ref={svgRef} className="face-svg" viewBox={vb.join(' ')} preserveAspectRatio="xMidYMid meet"
-        aria-label={`${FACE_LABELS[face]} 부품 위치 편집기`}
+        aria-label={`${faceLabel(face, settings)} 부품 위치 편집기`}
         onPointerMove={updateDrag} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}
         onPointerDown={e => { if (e.target === e.currentTarget) onSelect(null); }}>
         <defs>
@@ -247,20 +250,20 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
           {grid}
           {face === 'top' && shownArtwork && <g>
               <rect className="artwork-drag-frame" x={shownArtwork.u - shownArtwork.width / 2} y={shownArtwork.v - artworkHalfHeight}
-                width={shownArtwork.width} height={2 * artworkHalfHeight} tabIndex={0} role="button" aria-label="상판 이미지 위치 이동"
+                width={shownArtwork.width} height={2 * artworkHalfHeight} tabIndex={0} role="button" aria-label="가공 이미지 위치 이동"
                 onPointerDown={e => startArtworkDrag(e)} onKeyDown={moveArtworkWithKey}>
                 <title>드래그 또는 방향키로 이미지 이동</title>
               </rect>
               {exactArtwork ? <g pointerEvents="none">
-                {exactArtwork.path && <path aria-label="상판 이미지" d={exactArtwork.path} fill={artwork.color} fillRule="evenodd" />}
+                {exactArtwork.path && <path aria-label="가공 이미지" d={exactArtwork.path} fill={artwork.color} fillRule="evenodd" />}
                 {exactArtwork.thinPath && <path aria-label="노즐보다 가는 영역" d={exactArtwork.thinPath} fill="#d32232" fillRule="evenodd" />}
-              </g> : <g aria-label="상판 이미지 배치" pointerEvents="none" fill={artwork.color}
+              </g> : <g aria-label="가공 이미지 배치" pointerEvents="none" fill={artwork.color}
                 transform={`translate(${shownArtwork.u} ${shownArtwork.v}) scale(${shownArtwork.width})`}>
                 {sourcePaths.map(({ path, fillRule }, index) => <path key={index} d={path} fillRule={fillRule} />)}
               </g>}
           </g>}
           {face === 'top' && boards.map(board => {
-            const shown = { u: board.x, v: board.z };
+            const shown = { u: board.x, v: board.z * depthDirection };
             return <g key={board.id} className="pcb-footprint" role="button" aria-label={board.name + ' 위치 이동'}
               onPointerDown={ev => startBoardDrag(ev, board)}>
               <rect x={shown.u - board.width/2} y={shown.v - board.length/2}
@@ -275,7 +278,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
             </g>;
           })}
           {fasteners?.centers.map(([x,z], i) => {
-            const shown = { u: x, v: z };
+            const shown = { u: x, v: z * depthDirection };
             return <g key={`post-${i}`} className="fastener-footprint" pointerEvents="none">
               <circle cx={shown.u} cy={shown.v} r={fasteners.radius} />
               <circle cx={shown.u} cy={shown.v} r={settings.closure === 'screw' ? FASTENER_SPEC.screwPilot / 2 : (settings.magnetDiameter + settings.magnetTolerance) / 2} className="fastener-bore" />
@@ -327,7 +330,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
           })}
         </g>
         {face === 'top' && shownArtwork && <g className="artwork-resize-handle" tabIndex={0}
-          role="slider" aria-label="상판 이미지 너비 조절" aria-valuemin={1}
+          role="slider" aria-label="가공 이미지 너비 조절" aria-valuemin={1}
           aria-valuemax={fitArtwork({ ...artwork, width: preset.w }, preset).width} aria-valuenow={shownArtwork.width}
           aria-valuetext={`${round1(shownArtwork.width)} mm`}
           transform={`translate(${shownArtwork.u + shownArtwork.width / 2} ${shownArtwork.v + artworkHalfHeight})`}
@@ -370,11 +373,12 @@ function CornerFillOverlay({ preset, settings }) {
   </group>;
 }
 
-function MountedPart({ part, preset, wall, asset }) {
+function MountedPart({ part, preset, wall, onLid, asset }) {
   const mount = useMemo(() => {
-    const model = asset ? makeMountedCadPart(part, preset, wall, asset) : makePartReference(part, preset, wall);
+    const mounted = onLid ? { ...part, face: 'lid' } : part;
+    const model = asset ? makeMountedCadPart(mounted, preset, wall, asset) : makePartReference(mounted, preset, wall);
     return model && { position: model.position, quaternion: model.quaternion, children: [...model.children] };
-  }, [part, preset, wall, asset]);
+  }, [part, preset, wall, onLid, asset]);
   useEffect(() => () => {
     if (!mount || asset) return;
     for (const child of mount.children) child.traverse(node => {
@@ -390,7 +394,7 @@ function MountedPart({ part, preset, wall, asset }) {
   </group>;
 }
 
-function ArtworkWarning({ path, thinPath, preset, height }) {
+function ArtworkWarning({ path, thinPath, preset, height, onLid }) {
   const texture = useMemo(() => {
     // Rasterize the same planar warning as the editor. Tiny disconnected
     // slivers can produce long triangles when extruded as a solid overlay.
@@ -410,7 +414,8 @@ function ArtworkWarning({ path, thinPath, preset, height }) {
   }, [path, thinPath, preset]);
   useEffect(() => () => texture?.dispose(), [texture]);
   if (!texture) return null;
-  return <mesh name="artwork-width-warning" position={[0, height + 0.01, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+  return <mesh name="artwork-width-warning" position={[0, height + (onLid ? -0.01 : 0.01), 0]}
+    rotation={[onLid ? Math.PI / 2 : -Math.PI / 2, 0, 0]}>
     <planeGeometry args={[preset.w, preset.l]} />
     <meshBasicMaterial map={texture} transparent alphaTest={0.03} depthWrite={false} toneMapped={false} />
   </mesh>;
@@ -419,37 +424,46 @@ function ArtworkWarning({ path, thinPath, preset, height }) {
 function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, onFace, boards, selectedBoardId, onBoardSelect, showCornerFill, showParts, cadAssets, artwork, showArtworkWarning, wire }) {
   const artworkGeometry = model?.artwork?.mesh?.geometry;
   if (!model?.shell || !model?.lid) return null;
-  const selected = parts.find(p => p.id === selectedId);
+  const onLid = settings.mountingPanel === 'lid';
+  const lidOffset = settings.exploded ? -14 : 0;
   const clickShell = e => {
     e.stopPropagation();
     const normal = e.face?.normal;
     if (!normal) return;
-    // Raycast face normals are in the shell's CAD coordinates.
     const { x, y, z } = normal;
-    if (Math.abs(y) > Math.max(Math.abs(x), Math.abs(z))) onFace('top');
-    else if (Math.abs(z) > Math.abs(x)) onFace(z > 0 ? 'front' : 'back');
+    if (Math.abs(y) > Math.max(Math.abs(x), Math.abs(z))) {
+      if (!onLid) onFace('top');
+    } else if (Math.abs(z) > Math.abs(x)) onFace(z > 0 ? 'front' : 'back');
     else onFace(x > 0 ? 'right' : 'left');
   };
-  const highlights = parts.map(p => {
-    const x = partWorld(p, preset, settings.wall, settings.wall / 2 + 1.3);
-    const orientation = p.face === 'top' ? [-Math.PI/2, 0, 0] :
-      p.face === 'back' ? [0, Math.PI, 0] :
-      p.face === 'left' ? [0, -Math.PI/2, 0] :
-      p.face === 'right' ? [0, Math.PI/2, 0] : [0, 0, 0];
-    const selected = p.id === selectedId;
-    return <mesh key={p.id} position={x.position} rotation={orientation} onClick={e => { e.stopPropagation(); onSelect(p.id); onFace(p.face, true); }}>
-      <torusGeometry args={[p.hole / 2 + 1.1, selected ? 0.62 : 0.35, 7, 32]} />
-      <meshBasicMaterial color={selected ? '#baff78' : '#72c1b6'} transparent opacity={selected ? 1 : .56} depthWrite={false} />
-    </mesh>;
-  });
-  const label = selected ? partWorld(selected, preset, settings.wall, settings.wall / 2 + 6.5).position : null;
+  const renderPart = source => {
+    const { part, thickness } = partMount(source, settings);
+    const mountedOnLid = part.face === 'lid';
+    if (mountedOnLid && !settings.showLid) return null;
+    const { position, rotation } = partWorld(part, preset, thickness, thickness / 2 + 1.3);
+    const orientation = new THREE.Quaternion().setFromEuler(new THREE.Euler(...rotation))
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2));
+    const selected = source.id === selectedId;
+    const select = e => { e.stopPropagation(); onSelect(source.id); onFace(source.face, true); };
+    const labelPosition = selected ? partWorld(part, preset, thickness, thickness / 2 + 6.5).position : null;
+    return <group key={source.id} position={[0, mountedOnLid ? lidOffset : 0, 0]}>
+      {showParts && <MountedPart part={source} preset={preset} wall={thickness} onLid={mountedOnLid} asset={cadAssets[source.id]} />}
+      <mesh position={position} quaternion={orientation} onClick={select}>
+        <torusGeometry args={[source.hole / 2 + 1.1, selected ? 0.62 : 0.35, 7, 32]} />
+        <meshBasicMaterial color={selected ? '#baff78' : '#72c1b6'} transparent opacity={selected ? 1 : .56} depthWrite={false} />
+      </mesh>
+      {selected && <Html position={labelPosition} center zIndexRange={[10, 0]} style={{ pointerEvents: 'none' }}>
+        <div className="three-label">{COMPONENTS[source.type].short} <b>Ø {source.hole.toFixed(1)}</b></div>
+      </Html>}
+    </group>;
+  };
   return <>
     <group name="enclosure-panels">
       <mesh name="enclosure-shell" geometry={model.shell.geometry} onClick={clickShell}>
         <meshStandardMaterial color="#8ca4a5" metalness={0.47} roughness={0.36} side={THREE.DoubleSide} flatShading
           transparent={!!settings.xray} opacity={settings.xray ? .24 : 1} depthWrite={!settings.xray} />
       </mesh>
-      {settings.showLid && <mesh name="enclosure-lid" geometry={model.lid.geometry} position={[0, settings.exploded ? -14 : 0, 0]}>
+      {settings.showLid && <mesh name="enclosure-lid" geometry={model.lid.geometry} position={[0, lidOffset, 0]} onClick={onLid ? e => { e.stopPropagation(); onFace('top'); } : undefined}>
         <meshStandardMaterial color="#6b888b" metalness={0.38} roughness={0.42} side={THREE.DoubleSide} flatShading />
       </mesh>}
       {wire && <mesh geometry={model.shell.geometry}>
@@ -463,16 +477,15 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
       <meshStandardMaterial color={board.id === selectedBoardId ? '#6bdfaa' : '#27946f'}
         roughness={.6} metalness={.12} transparent opacity={.94} side={THREE.DoubleSide} />
     </mesh>)}
-    {artworkGeometry && artwork && <mesh name="panel-artwork" geometry={artworkGeometry}>
-      <meshStandardMaterial color={artwork.color} roughness={0.7} />
-    </mesh>}
-    {showArtworkWarning && model.artwork?.thinPath && artwork &&
-      <ArtworkWarning path={model.artwork.path} thinPath={model.artwork.thinPath} preset={preset} height={preset.h + artwork.relief} />}
-    {showParts && parts.map(part => <MountedPart key={part.id} part={part} preset={preset} wall={settings.wall} asset={cadAssets[part.id]} />)}
-    {highlights}
-    {selected && label && <Html position={label} center zIndexRange={[10, 0]} style={{ pointerEvents: 'none' }}>
-      <div className="three-label">{COMPONENTS[selected.type].short} <b>Ø {selected.hole.toFixed(1)}</b></div>
-    </Html>}
+    {artwork && (!onLid || settings.showLid) && <group position={[0, onLid ? lidOffset : 0, 0]}>
+      {artworkGeometry && <mesh name="panel-artwork" geometry={artworkGeometry}>
+        <meshStandardMaterial color={artwork.color} roughness={0.7} />
+      </mesh>}
+      {showArtworkWarning && model.artwork?.thinPath &&
+        <ArtworkWarning path={model.artwork.path} thinPath={model.artwork.thinPath} preset={preset} onLid={onLid}
+          height={onLid ? -settings.lidThickness - artwork.relief : preset.h + artwork.relief} />}
+    </group>}
+    {parts.map(renderPart)}
   </>;
 }
 
@@ -491,6 +504,7 @@ function PreviewOrbit({ preset, flipped }) {
 
 function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, onFace, computing, boards, selectedBoardId, onBoardSelect, cadAssets, onToggleXray, artwork, showArtworkWarning }) {
   const [cameraReset, setCameraReset] = useState(0);
+  const onLid = settings.mountingPanel === 'lid';
   const [wire, setWire] = useState(false);
   const [showCornerFill, setShowCornerFill] = useState(false);
   const [showParts, setShowParts] = useState(true);
@@ -511,8 +525,8 @@ function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, on
         <directionalLight position={[110, 170, 90]} intensity={2.4} />
         <directionalLight position={[-100, 50, -80]} intensity={0.9} />
         <VisibleModel model={model} preset={preset} settings={settings} parts={parts} selectedId={selectedId} onSelect={onSelect} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={onBoardSelect} showCornerFill={showCornerFill} showParts={showParts} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={showArtworkWarning} wire={wire} />
-        <gridHelper args={[Math.max(200, preset.l * 2), 20, '#9db4b3', '#cedbd9']} position={[0, settings.flipPreview ? preset.h + 21 : -21, 0]} />
-        <PreviewOrbit key={`${settings.flipPreview}:${cameraReset}`} preset={preset} flipped={settings.flipPreview} />
+        <gridHelper args={[Math.max(200, preset.l * 2), 20, '#9db4b3', '#cedbd9']} position={[0, onLid ? preset.h + 21 : -21, 0]} />
+        <PreviewOrbit key={`${onLid}:${cameraReset}`} preset={preset} flipped={onLid} />
       </Canvas>
     </div>
     {model?.error && <div className="preview-error"><AlertTriangle size={15} /> {model.error}</div>}
@@ -609,7 +623,7 @@ function TopMenu({ settings, setSettings, face, onAdd, boards, selectedBoardId, 
           aria-expanded={open === 'components'} aria-controls="menu-components">
           <Plus size={16} className="top-menu-icon" />
           <span className="top-menu-label">부품 추가</span>
-          <span className="top-menu-note">{FACE_LABELS[face]}</span>
+          <span className="top-menu-note">{faceLabel(face, settings)}</span>
           <ChevronDown size={14} className="top-menu-chevron" />
         </button>
         {open === 'components' && <div className="top-menu-panel" id="menu-components" role="region" aria-label="부품 라이브러리">
@@ -635,7 +649,7 @@ function TopMenu({ settings, setSettings, face, onAdd, boards, selectedBoardId, 
         </button>
         {open === 'presets' && <div className="top-menu-panel" id="menu-presets" role="region" aria-label="노브 프리셋">
 <div className="aside-head"><span className="section-eyebrow">04 / PRESETS</span><h2>노브 프리셋</h2>
-        <p>상판 포텐셔미터만 교체하며 LED·잭·풋스위치는 유지합니다.</p></div>
+        <p>선택한 판의 포텐셔미터를 교체합니다. LED·잭·풋스위치 배치는 유지됩니다.</p></div>
       <div className="knob-presets">
         {[1,2,3,4,5,6].map(count => <button key={count} onClick={() => presetAndClose(count)} title={count + '노브 자동 배치'}>{count}<small>노브</small></button>)}
       </div>
@@ -675,7 +689,7 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
   return <aside className="inspector">
     <div className="inspector-head"><span className="section-eyebrow">PROPERTIES</span><h2>속성 및 측정</h2></div>
     {!selected ? <div className="empty-inspector"><div className="empty-inspector-icon"><MousePointer2 size={25} /></div><h3>부품을 선택하세요</h3><p>2D 도면에서 부품을 클릭하면<br />좌표, 가공 치수, 벽 간격이 표시됩니다.</p><span>SELECT AN ELEMENT</span></div> : <div className="inspector-body">
-      <div className="selected-meta"><div className="inspector-symbol" style={{ '--accent': COMPONENTS[selected.type].color }}>{COMPONENTS[selected.type].glyph}</div><div><span>SELECTED COMPONENT</span><h3>{COMPONENTS[selected.type].label}</h3><small>{FACE_LABELS[selected.face]} · {COMPONENTS[selected.type].short}</small></div></div>
+      <div className="selected-meta"><div className="inspector-symbol" style={{ '--accent': COMPONENTS[selected.type].color }}>{COMPONENTS[selected.type].glyph}</div><div><span>SELECTED COMPONENT</span><h3>{COMPONENTS[selected.type].label}</h3><small>{faceLabel(selected.face, settings)} · {COMPONENTS[selected.type].short}</small></div></div>
       <div className="inspector-section"><h4><Crosshair size={15} /> 위치 <span>CENTER ORIGIN</span></h4><div className="two-fields">
         <NumberField label="화면 X / U" value={selected.u} onCommit={u => onUpdate(selected.id, { u })} />
         <NumberField label="화면 Y / V" value={selected.v} onCommit={v => onUpdate(selected.id, { v })} />
@@ -747,7 +761,7 @@ function PCBInspector({ board, boards, preset, settings, onUpdate, onDelete, iss
       </div><p className="micro-help">하판 접합면 Y=0 기준, 상판 내부 천장 Y={(preset.h-settings.wall).toFixed(1)} mm</p></div>
       {issue ? <div className="inspector-alert"><AlertTriangle size={15} /><span>{issue.error}</span></div> :
         <div className="inspector-ok"><CircleCheck size={15} /><span>내벽·기둥·다른 PCB와의 기본 간섭 검사 통과</span></div>}
-      <p className="micro-help">상판 2D에서 PCB 영역을 드래그할 수 있습니다. 전자부품·PCB 고정용 나사홀·스탠드오프는 아직 모델링하지 않습니다.</p>
+      <p className="micro-help">선택한 판의 2D 도면에서 PCB 영역을 드래그할 수 있습니다.</p>
       <div className="inspect-actions"><button className="delete" onClick={() => onDelete(board.id)}><Trash2 size={15} /> PCB 삭제</button></div>
     </div>
     <div className="inspector-bottom"><div className="inspector-bottom-top"><span>LAYOUT CHECK</span><strong>{issueCount === 0 ? 'PASS' : issueCount + ' ISSUES'}</strong></div><p>STL 출력에는 기판을 포함하지 않습니다.</p></div>
@@ -776,14 +790,18 @@ export default function App() {
   const artwork = useMemo(() => artworkDraft && fitArtwork(artworkDraft, preset), [artworkDraft, preset]);
   const pcbIssues = useMemo(() => checkPCBLayout(boards, preset, settings, getFastenerLayout(preset, settings)), [boards, preset, settings]);
   const referenceCollisions = useMemo(() => [
-    ...partBoardCollisions(parts.filter(part => !cadAssets[part.id]), boards, preset, settings.wall),
-    ...checkImportedCadBoards(parts, boards, preset, settings.wall, cadAssets),
-  ], [parts, boards, preset, settings.wall, cadAssets]);
+    ...partBoardCollisions(parts.filter(part => !cadAssets[part.id]), boards, preset, settings),
+    ...checkImportedCadBoards(parts, boards, preset, settings, cadAssets),
+  ], [parts, boards, preset, settings.wall, settings.lidThickness, settings.mountingPanel, cadAssets]);
   const issues = useMemo(() => [...layoutIssues(parts, settings), ...assemblyIssues(settings), ...pcbIssues, ...referenceCollisions], [parts, settings, pcbIssues, referenceCollisions]);
   const selected = parts.find(p => p.id === selectedId) ?? null;
   const selectedBoard = boards.find(b => b.id === selectedBoardId) ?? null;
   const selectPart = id => { setSelectedId(id); setSelectedBoardId(null); };
   const selectBoard = id => { setSelectedId(null); setSelectedBoardId(id); setActiveFace('top'); };
+  const chooseMountingPanel = mountingPanel => {
+    setSettings(previous => ({ ...previous, mountingPanel, showLid: true, exploded: false }));
+    setActiveFace('top');
+  };
   const onFace = (face, preserveSelection = false) => {
     setActiveFace(face);
     if (!preserveSelection) { setSelectedId(null); setSelectedBoardId(null); }
@@ -871,7 +889,7 @@ export default function App() {
         nozzle: previous.nozzle, thinMode: previous.thinMode,
       }, preset) : next);
       setActiveFace('top');
-      notify('상판 이미지를 추가했습니다.');
+      notify('이미지를 추가했습니다.');
     } catch (error) {
       if (request === artworkRequest.current) notify(error.message, 'error');
     }
@@ -896,23 +914,26 @@ export default function App() {
   const topCuts = useMemo(() => cuts.filter(part => part.face === 'top'), [cuts]);
   const caseKey = JSON.stringify({
     enclosure: settings.enclosure, closure: settings.closure,
-    wall: settings.wall, lidThickness: settings.lidThickness,
+    wall: settings.wall, lidThickness: settings.lidThickness, mountingPanel: settings.mountingPanel,
     magnetDiameter: settings.magnetDiameter, magnetDepth: settings.magnetDepth,
     magnetTolerance: settings.magnetTolerance, parts: cuts,
   });
   const artworkKey = artwork && JSON.stringify([
-    settings.enclosure, topCuts, artwork.u, artwork.v, artwork.width, artwork.relief, artwork.nozzle, artwork.thinMode,
+    settings.enclosure, settings.mountingPanel,
+    settings.mountingPanel === 'lid' ? [settings.lidThickness, settings.closure, settings.magnetDiameter, settings.magnetTolerance] : null,
+    topCuts, artwork.u, artwork.v, artwork.width, artwork.relief, artwork.nozzle, artwork.thinMode,
   ]);
   const casePreview = useMeshPreview('case', caseKey, { preset, settings, parts: cuts });
   // The source key is independent of placement, so pointer edits never retrace the image.
   const graphicKey = artwork && artworkKey + artworkSourceKey;
-  const graphicPreview = useMeshPreview('artwork', graphicKey, { preset, parts: topCuts, artwork });
+  const graphicPreview = useMeshPreview('artwork', graphicKey, { preset, settings, parts: topCuts, artwork });
   const artworkPreview = graphicPreview?.key === graphicKey ? graphicPreview.artwork : null;
   const computing = casePreview?.key !== caseKey || Boolean(artwork && graphicPreview?.key !== graphicKey);
   const model = {
-    shell: casePreview?.shell,
-    lid: casePreview?.lid,
-    artwork: artworkPreview ?? (artwork && graphicPreview?.enclosure === preset.code ? graphicPreview.artwork : null),
+    shell: casePreview?.mountingPanel === settings.mountingPanel ? casePreview.shell : null,
+    lid: casePreview?.mountingPanel === settings.mountingPanel ? casePreview.lid : null,
+    artwork: artworkPreview ?? (artwork && graphicPreview?.enclosure === preset.code && graphicPreview.mountingPanel === settings.mountingPanel &&
+      (settings.mountingPanel !== 'lid' || graphicPreview.lidThickness === settings.lidThickness) ? graphicPreview.artwork : null),
     error: (casePreview?.key === caseKey && casePreview.error) || (graphicPreview?.key === graphicKey && graphicPreview.error),
   };
 
@@ -947,7 +968,7 @@ export default function App() {
     const newPart = findOpenSpot({ id: idGen(), type, ...(spec ? { jackType: spec.id } : {}), face: activeFace, u: 0, v: 0, hole: spec?.hole ?? meta.hole, keepout: spec?.keepout ?? meta.keepout }, parts, settings);
     setParts(list => [...list, newPart]);
     selectPart(newPart.id);
-    notify(`${meta.label} 추가됨 · ${FACE_LABELS[activeFace]}`);
+    notify(`${meta.label} 추가됨 · ${faceLabel(activeFace, settings)}`);
   };
   const deletePart = (id) => {
     setParts(list => list.filter(p => p.id !== id));
@@ -966,7 +987,7 @@ export default function App() {
     const result = distribute(parts, activeFace, axis, settings);
     if (result.error) { notify(result.error, 'error'); return; }
     setParts(result.parts);
-    notify(`${FACE_LABELS[activeFace]} · ${axis === 'u' ? '가로' : '세로'} 균등 간격 ${mm(result.gap)}`);
+    notify(`${faceLabel(activeFace, settings)} · ${axis === 'u' ? '가로' : '세로'} 균등 간격 ${mm(result.gap)}`);
   };
   const projectJson = () => JSON.stringify({ format: 'pedalform-enclosure', version: 3, settings, parts, boards, artwork }, null, 2);
   const saveJson = () => {
@@ -1007,7 +1028,7 @@ export default function App() {
       let shell = null; let lid = null;
       try {
         shell = await buildShell(preset, settings, parts);
-        lid = await buildLid(preset, settings);
+        lid = await buildLid(preset, settings, parts);
         modelToSTL(shell, lid, settings.closure, `pedalform_${settings.enclosure}`, preset.h, settings.lidThickness);
         notify('본체·하판' + (settings.closure === 'screw' ? '·나사 4개' : '') + ' STL을 ZIP으로 다운로드했습니다.', 'success');
       } catch (e) {
@@ -1024,13 +1045,13 @@ export default function App() {
       let shell = null, lid = null, relief = null;
       try {
         shell = await buildShell(preset, settings, parts);
-        lid = await buildLid(preset, settings);
+        lid = await buildLid(preset, settings, parts);
         if (artwork) {
-          const graphic = await buildArtwork(preset, parts, artwork);
-          if (graphic.clipped) throw new Error('이미지가 모두 잘렸습니다. 상판에서 이미지 위치나 너비를 바꿔 주세요.');
+          const graphic = await buildArtwork(preset, parts, artwork, { settings });
+          if (graphic.clipped) throw new Error('이미지가 모두 잘렸습니다. 가공할 판에서 이미지 위치나 너비를 바꿔 주세요.');
           relief = graphic.mesh;
         }
-        export3MF(shell, lid, 'pedalform_' + settings.enclosure, relief, artwork?.color);
+        export3MF(shell, lid, 'pedalform_' + settings.enclosure, relief, artwork?.color, settings.mountingPanel);
         notify(relief ? '3MF를 다운로드했습니다. Bambu Studio에서 Artwork 파트의 필라멘트를 지정하세요.' :
           artwork ? '3MF를 다운로드했습니다. 노즐 기준보다 가는 이미지 전체를 제외했습니다.' :
             'Bambu Studio용 3MF를 다운로드했습니다.', 'success');
@@ -1061,7 +1082,7 @@ export default function App() {
       if (selectedBoardId) {
         const board = boards.find(b => b.id === selectedBoardId);
         if (!board) return;
-        dragBoard(board.id, { x: board.x + du, z: board.z + dv });
+        dragBoard(board.id, { x: board.x + du, z: board.z + (settings.mountingPanel === 'lid' ? -dv : dv) });
         return;
       }
       const part = parts.find(p => p.id === selectedId);
@@ -1100,26 +1121,33 @@ export default function App() {
         <div className="design-panels">
           <section className="drawing-panel">
             <div className="panel-top"><div><span className="panel-index">A / 2D EDITOR</span><h2>홀 위치 편집 · 하판 기준</h2></div><div className="panel-top-icon"><BoxSelect size={18} /></div></div>
+            <div className="editor-tools" role="group" aria-label="가공할 판">
+              <span className="tool-label">가공할 판</span>
+              <button className={settings.mountingPanel === 'top' ? 'active' : ''}
+                aria-pressed={settings.mountingPanel === 'top'} onClick={() => chooseMountingPanel('top')}>상판 가공</button>
+              <button className={settings.mountingPanel === 'lid' ? 'active' : ''}
+                aria-pressed={settings.mountingPanel === 'lid'} onClick={() => chooseMountingPanel('lid')}>하판 가공</button>
+            </div>
             <div className="face-tabs">
-              {FACES.map(f => <button key={f.id} onClick={() => onFace(f.id)} className={activeFace === f.id ? 'active' : ''}><span>{f.number}</span>{f.label}<b className={issues.some(i => parts.some(p => p.id === i.id && p.face === f.id)) ? 'has-issue' : ''}>{parts.filter(p => p.face === f.id).length}</b></button>)}
+              {FACES.map(f => <button key={f.id} onClick={() => onFace(f.id)} className={activeFace === f.id ? 'active' : ''}><span>{f.number}</span>{faceLabel(f.id, settings)}<b className={issues.some(i => parts.some(p => p.id === i.id && p.face === f.id)) ? 'has-issue' : ''}>{parts.filter(p => p.face === f.id).length}</b></button>)}
             </div>
             <div className="editor-tools"><span className="tool-label">AUTO LAYOUT</span><button onClick={() => autoSpace('u')} title="간섭 영역 기준 가로 균등 배치"><MoveHorizontal size={16} /> 가로 균등</button><button onClick={() => autoSpace('v')} title="간섭 영역 기준 세로 균등 배치"><MoveVertical size={16} /> 세로 균등</button>
-              <input type="file" ref={artworkInput} accept=".png,.jpg,.jpeg,.webp,.svg" aria-label="상판 이미지 파일" onChange={addArtwork} hidden />
+              <input type="file" ref={artworkInput} accept=".png,.jpg,.jpeg,.webp,.svg" aria-label="가공 이미지 파일" onChange={addArtwork} hidden />
               <button onClick={() => artworkInput.current?.click()}><ImagePlus size={16} />{artwork ? '이미지 교체' : '이미지 추가'}</button>
               <button className={`guides-toggle ${settings.showDimensions ? 'active' : ''}`} onClick={() => setSettings(s => ({ ...s, showDimensions: !s.showDimensions }))} title="거리 가이드 표시 전환">{settings.showDimensions ? <Eye size={16} /> : <EyeOff size={16} />}</button>
             </div>
             <FaceDiagram settings={settings} parts={parts} face={activeFace} selectedId={selectedId} onSelect={selectPart} onMove={updatePart} showGuides={settings.showDimensions} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} onBoardMove={dragBoard} artwork={artwork} artworkPreview={artworkPreview} onArtworkChange={replaceArtwork} />
-            <div className="panel-footnote"><span>{FACE_LABELS[activeFace]} / {currentParts.length}개 부품</span><span className="mono">{faceSize(settings.enclosure, activeFace).width.toFixed(1)} × {faceSize(settings.enclosure, activeFace).height.toFixed(1)} mm</span></div>
+            <div className="panel-footnote"><span>{faceLabel(activeFace, settings)} / {currentParts.length}개 부품</span><span className="mono">{faceSize(settings.enclosure, activeFace).width.toFixed(1)} × {faceSize(settings.enclosure, activeFace).height.toFixed(1)} mm</span></div>
           </section>
           <section className="model-panel">
             <div className="panel-top"><div><span className="panel-index">B / 3D PREVIEW</span><h2>실시간 3D 모델</h2></div><div className="panel-top-icon"><Box size={18} /></div></div>
-            <div className="model-toolbar"><button onClick={() => setSettings(s => ({ ...s, showLid: !s.showLid }))} className={settings.showLid ? 'active' : ''}>{settings.showLid ? <Eye size={15} /> : <EyeOff size={15} />} 하판</button><button disabled={!settings.showLid} onClick={() => setSettings(s => ({ ...s, exploded: !s.exploded }))} className={settings.exploded ? 'active' : ''}><Layers3 size={15} /> 분해도</button><button onClick={() => setSettings(s => ({ ...s, xray: !s.xray }))} className={settings.xray ? 'active' : ''}><Eye size={15} /> 내부 보기</button><button type="button" title="하판을 닫은 조립 상태에서 하판 쪽을 봅니다" aria-pressed={!!settings.flipPreview} onClick={() => setSettings(s => s.flipPreview ? { ...s, flipPreview: false } : { ...s, flipPreview: true, showLid: true, exploded: false })} className={settings.flipPreview ? 'active' : ''}><RotateCcw size={15} /> {settings.flipPreview ? '원위치' : '하판 위로'}</button><div className="model-toolbar-hint">ORBIT / ZOOM</div></div>
+            <div className="model-toolbar"><button onClick={() => setSettings(s => ({ ...s, showLid: !s.showLid }))} className={settings.showLid ? 'active' : ''}>{settings.showLid ? <Eye size={15} /> : <EyeOff size={15} />} 하판</button><button disabled={!settings.showLid} onClick={() => setSettings(s => ({ ...s, exploded: !s.exploded }))} className={settings.exploded ? 'active' : ''}><Layers3 size={15} /> 분해도</button><button onClick={() => setSettings(s => ({ ...s, xray: !s.xray }))} className={settings.xray ? 'active' : ''}><Eye size={15} /> 내부 보기</button><div className="model-toolbar-hint">ORBIT / ZOOM</div></div>
             <ModelPreview model={model} computing={computing} settings={settings} preset={preset} parts={parts} selectedId={selectedId} onSelect={selectPart} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={Boolean(artworkPreview && (artwork?.thinMode === 'warn' || showThickenWarning))} onToggleXray={() => setSettings(previous => ({...previous, xray: !previous.xray}))} />
             <div className="panel-footnote"><span>CSG / 실제 관통 홀 반영</span><span className="mono">MM · STL READY</span></div>
           </section>
         </div>
-        {artwork && <section className="artwork-controls" aria-label="상판 이미지 설정">
-          <div className="artwork-heading"><strong>상판 이미지</strong><button type="button" onClick={removeArtwork}><Trash2 size={15} /> 이미지 삭제</button></div>
+        {artwork && <section className="artwork-controls" aria-label="가공 이미지 설정">
+          <div className="artwork-heading"><strong>{faceLabel('top', settings)} 이미지</strong><button type="button" onClick={removeArtwork}><Trash2 size={15} /> 이미지 삭제</button></div>
           <div className="artwork-fields">
             <NumberField label="이미지 너비" value={round1(artwork.width)} min={1} max={preset.w} onCommit={width => replaceArtwork({ width })} />
             <NumberField label="이미지 중심 X" value={round1(artwork.u)} onCommit={u => replaceArtwork({ u })} />
@@ -1135,8 +1163,8 @@ export default function App() {
               <option value="thicken">선택한 노즐에 맞게 굵게</option>
             </select></label>
           </div>
-          <p>2D 상판에서 이미지 안쪽을 드래그하면 이동하고, 오른쪽 아래 모서리의 핸들을 드래그하면 크기가 바뀝니다.</p>
-          {artworkPreview?.clipped && <p role="status">상판에 남은 이미지가 없습니다. 위치나 너비를 바꿔 주세요.</p>}
+          <p>2D 편집기에서 이미지 안쪽을 드래그하면 이동하고, 오른쪽 아래 모서리의 핸들을 드래그하면 크기가 바뀝니다.</p>
+          {artworkPreview?.clipped && <p role="status">가공할 판에 남은 이미지가 없습니다. 위치나 너비를 바꿔 주세요.</p>}
           {artworkPreview?.removed && <p role="status">선택한 노즐 기준으로 가는 영역을 미리보기와 3MF에서 제외합니다.</p>}
           {artworkPreview?.thickened && <p role="status">가는 영역을 굵게 보정했습니다. 3MF에도 적용됩니다.</p>}
           {artworkPreview?.hasThin && <p className="artwork-width-warning" role="status">{artwork.thinMode === 'thicken' ?

@@ -48,7 +48,7 @@ export const DEFAULT_SETTINGS = {
   showLid: true,
   showDimensions: true,
   exploded: false,
-  flipPreview: false,
+  mountingPanel: 'top',
   xray: false,
 };
 

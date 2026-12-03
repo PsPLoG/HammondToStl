@@ -1,5 +1,5 @@
 import { getPreset } from './presets.js';
-import { interiorCompliance } from './fasteners.js';
+import { getFastenerLayout, getLidTabs, interiorCompliance, outlineClearance } from './fasteners.js';
 
 export const mm = value => `${Number(value).toFixed(1)} mm`;
 export const round1 = n => Math.round(n * 10) / 10;
@@ -60,6 +60,19 @@ export function issueForPart(part, parts, settings) {
     const signedDistance = Math.hypot(Math.max(0, qx), Math.max(0, qy)) + Math.min(Math.max(qx, qy), 0) - d.radius;
     if (-signedDistance < r + edge - 0.01) {
       return `라운드 모서리와 ${mm(edge)} 이상 떨어뜨려 주세요.`;
+    }
+    if (settings.mountingPanel === 'lid') {
+      const preset = getPreset(settings.enclosure);
+      const z = -part.v;
+      const { centers, radius } = getFastenerLayout(preset, settings);
+      const holeClearance = part.hole / 2 + 0.4;
+      if (outlineClearance(preset, part.u, z) < settings.wall + holeClearance ||
+          centers.some(([x, cz]) => Math.hypot(part.u - x, z - cz) < radius + r) ||
+          getLidTabs(preset, settings).some(({ x, z: cz, width, length }) =>
+            Math.hypot(Math.max(0, Math.abs(part.u - x) - width / 2),
+              Math.max(0, Math.abs(z - cz) - length / 2)) < holeClearance)) {
+        return '하판의 벽 또는 체결부에서 홀을 더 떨어뜨려 주세요.';
+      }
     }
   }
   const conflict = parts.find(p => p.face === part.face && p.id !== part.id &&
@@ -132,12 +145,19 @@ export function findOpenSpot(newPart, parts, settings) {
   return safePosition(newPart, settings);
 }
 
-// Each part is defined in the selected face's own (u,v) editor space.
-// Its cutter can be projected onto the shell by a single canonical transform.
+export function partMount(part, settings) {
+  if (part.face === 'top' && settings.mountingPanel === 'lid') {
+    return { part: { ...part, face: 'lid' }, thickness: settings.lidThickness };
+  }
+  return { part, thickness: settings.wall };
+}
+
+// Positions on the lid are drawn looking at its exterior, with local +Y outward.
 export function partWorld(part, preset, wall, offset = 0) {
   const { w, l, h } = preset;
   switch (part.face) {
     case 'top': return { position: [part.u, h - wall / 2 + offset, part.v], rotation: [0, 0, 0] };
+    case 'lid': return { position: [part.u, -wall / 2 - offset, -part.v], rotation: [Math.PI, 0, 0] };
     case 'front': return { position: [part.u, h / 2 - part.v, l / 2 - wall / 2 + offset], rotation: [Math.PI / 2, 0, 0] };
     case 'back': return { position: [part.u, h / 2 - part.v, -l / 2 + wall / 2 - offset], rotation: [-Math.PI / 2, 0, 0] };
     case 'left': return { position: [-w / 2 + wall / 2 - offset, h / 2 - part.v, part.u], rotation: [0, 0, Math.PI / 2] };

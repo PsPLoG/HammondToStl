@@ -157,3 +157,31 @@ test('1590B STL has clear panel holes and correctly drilled corner posts and lid
     material.dispose();
   }
 });
+
+test('lid mounting exports the planar drill in the lid and leaves the side drill on the body', async () => {
+  const preset = ENCLOSURES['1590B'];
+  const settings = { ...DEFAULT_SETTINGS, mountingPanel: 'lid' };
+  const parts = [
+    { face: 'top', u: 6, v: -18, hole: 8 },
+    { face: 'front', u: 0, v: 0, hole: 6 },
+  ];
+  const shell = await buildShell(preset, settings, parts);
+  const lid = await buildLid(preset, settings, parts);
+  const files = unzipSync(createSTLArchive(shell, lid, settings.closure, 'test', preset.h, settings.lidThickness));
+  const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  const body = new THREE.Mesh(checkClosedSTL(files['test_body.stl'], 1), material);
+  const plate = new THREE.Mesh(checkClosedSTL(files['test_bottom_lid.stl'], 1), material);
+  const down = new THREE.Vector3(0, 0, -1);
+  const hits = (mesh, x, y) => new THREE.Raycaster(new THREE.Vector3(x, y, 7), down, 0, 8).intersectObject(mesh);
+  try {
+    assert.ok(hits(body, 6, -18).length > 0, 'former roof hole is filled');
+    assert.equal(hits(plate, 6, -18).length, 0, 'lid hole is through and faces the correct direction');
+    assert.ok(hits(plate, 6, 18).length > 0, 'opposite point on lid is solid');
+    const frontProbe = new THREE.Raycaster(new THREE.Vector3(0, preset.l / 2 + 1, preset.h / 2),
+      new THREE.Vector3(0, -1, 0), 0, 5);
+    assert.equal(frontProbe.intersectObject(body).length, 0, 'side hole stays on the body');
+  } finally {
+    [shell, lid, body, plate].forEach(mesh => mesh.geometry.dispose());
+    material.dispose();
+  }
+});

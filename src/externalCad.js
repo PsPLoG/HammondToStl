@@ -3,7 +3,7 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMLLoader } from 'three/addons/loaders/VRMLLoader.js';
-import { partWorld } from './layout.js';
+import { partMount, partWorld } from './layout.js';
 import hooyaCad from './cad/hooyaPj609ba.json' with { type: 'json' };
 
 // These are links to original CAD files, not copies bundled with PEDALFORM.
@@ -309,12 +309,13 @@ export function makeMountedCadPart(part, preset, wall, asset) {
 }
 // Broad-phase check of actual imported CAD triangles' world-space bounds against PCB.
 // Conservative by design: overlap is a possible collision, not proof of mesh intersection.
-export function checkImportedCadBoards(parts, boards, preset, wall, assets) {
+export function checkImportedCadBoards(parts, boards, preset, settings, assets) {
   const warnings = [];
-  for (const part of parts) {
+  for (const source of parts) {
+    const { part, thickness } = partMount(source, settings);
     const asset = assets[part.id];
     if (!asset) continue;
-    const model = makeMountedCadPart(part, preset, wall, asset);
+    const model = makeMountedCadPart(part, preset, thickness, asset);
     model.updateMatrixWorld(true);
     const bounds = new THREE.Box3().setFromObject(model);
     for (const board of boards) {

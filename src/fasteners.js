@@ -12,6 +12,15 @@ export const COMPACT_SCREW = Object.freeze({
   pitch: 0.5,
 });
 
+export function getLidTabs({ w, l }, { wall }) {
+  const width = 1.2;
+  const inset = wall + 0.35 + width / 2;
+  return [-1, 1].flatMap(sign => [
+    { x: sign * (w / 2 - inset), z: 0, width, length: 10 },
+    { x: 0, z: sign * (l / 2 - inset), width: 10, length: width },
+  ]);
+}
+
 const SKIN_MIN = 1.2; // minimum material outside bosses at rounded outer corners
 const MAGNET_RING = 1.6; // radial printable material around magnet recesses
 

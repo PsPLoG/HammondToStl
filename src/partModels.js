@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { partWorld } from './layout.js';
+import { partMount, partWorld } from './layout.js';
 import ledCad from './cad/kicadLed5mm.json' with { type: 'json' };
 
 // No procedural hardware meshes. The only built-in reference geometry is
@@ -41,12 +41,13 @@ export function makePartReference(part, preset, wall) {
   return root;
 }
 
-export function partBoardCollisions(parts, boards, preset, wall) {
+export function partBoardCollisions(parts, boards, preset, settings) {
   const hits = [];
   // This examines the KiCad LED mesh only; unverified parts are never
   // tested using imaginary component shapes.
-  for (const part of parts) {
-    const object = makePartReference(part, preset, wall);
+  for (const source of parts) {
+    const { part, thickness } = partMount(source, settings);
+    const object = makePartReference(part, preset, thickness);
     if (!object) continue;
     object.updateMatrixWorld(true);
     const bounds = new THREE.Box3().setFromObject(object);

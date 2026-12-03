@@ -3,8 +3,8 @@ import ManifoldModule from 'manifold-3d';
 import { growArtworkContours } from './artworkGrowth.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { strToU8, zipSync } from 'fflate';
-import { partWorld } from './layout.js';
-import { COMPACT_SCREW, getFastenerLayout, getCornerWebs } from './fasteners.js';
+import { partMount, partWorld } from './layout.js';
+import { COMPACT_SCREW, getFastenerLayout, getCornerWebs, getLidTabs } from './fasteners.js';
 import { artworkColor, artworkContours, DEFAULT_ARTWORK_NOZZLE } from './artwork.js';
 
 
@@ -123,15 +123,21 @@ export function buildShell(preset, settings, parts = []) {
     const boreDepth = isScrew ? Math.min(8.4, height - 1.5) : settings.magnetDepth + 0.2;
     const bores = centers.map(([x, z]) => cylinder(boreRadius, boreDepth + 0.6, isScrew ? 40 : 48,
       [x, (boreDepth - 0.6) / 2, z]));
-    const holes = parts.map(part => {
-      const { position, rotation } = partWorld(part, preset, t);
-      return cylinder(part.hole / 2, t + 5, 48, position, rotation);
-    });
+    const holes = panelCutters(preset, settings, parts, false, cylinder);
     return keep(Manifold.difference([body, ...bores, ...holes]));
   });
 }
 
-export function buildLid(preset, settings) {
+function panelCutters(preset, settings, parts, onLid, cylinder) {
+  return parts.flatMap(source => {
+    const { part, thickness } = partMount(source, settings);
+    if ((part.face === 'lid') !== onLid) return [];
+    const { position, rotation } = partWorld(part, preset, thickness);
+    return [cylinder(part.hole / 2, thickness + 5, 48, position, rotation)];
+  });
+}
+
+export function buildLid(preset, settings, parts = []) {
   return buildSolidMesh(({ Manifold, keep, place, extrude, cylinder }) => {
     const { w, l, radius } = preset;
     const t = settings.lidThickness;
@@ -139,13 +145,9 @@ export function buildLid(preset, settings) {
 
     // Register the plate against the inner walls with four short, overlapping tabs.
     const tabHeight = 1.7;
-    const tabWidth = 1.2;
-    const inset = settings.wall + 0.35 + tabWidth / 2;
     const y = tabHeight / 2 - 0.2;
-    const tabs = [-1, 1].flatMap(sign => [
-      place(Manifold.cube([tabWidth, tabHeight + 0.2, 10], true), [sign * (w / 2 - inset), y, 0]),
-      place(Manifold.cube([10, tabHeight + 0.2, tabWidth], true), [0, y, sign * (l / 2 - inset)]),
-    ]);
+    const tabs = getLidTabs(preset, settings).map(({ x, z, width, length }) =>
+      place(Manifold.cube([width, tabHeight + 0.2, length], true), [x, y, z]));
     const lid = keep(Manifold.union([plate, ...tabs]));
     const posts = getFastenerLayout(preset, settings).centers;
     const isScrew = settings.closure === 'screw';
@@ -153,7 +155,8 @@ export function buildLid(preset, settings) {
     const depth = isScrew ? t : settings.magnetDepth + 0.2;
     const bores = posts.map(([x, z]) => cylinder(boreRadius, depth + (isScrew ? 2 : 0.6), isScrew ? 36 : 48,
       [x, -depth / 2 + (isScrew ? 0 : 0.3), z]));
-    return keep(Manifold.difference([lid, ...bores]));
+    const holes = panelCutters(preset, settings, parts, true, cylinder);
+    return keep(Manifold.difference([lid, ...bores, ...holes]));
   });
 }
 
@@ -252,7 +255,8 @@ function nozzleArtwork(original, allowed, artwork, preview, CrossSection, keep) 
   return { section, thin: remaining, thickened: section.area() - original.area() > MIN_THIN_AREA };
 }
 
-export function buildArtwork(preset, parts, artwork, { preview = false } = {}) {
+export function buildArtwork(preset, parts, artwork, { preview = false, settings } = {}) {
+  const onLid = settings?.mountingPanel === 'lid';
   return withSolidKernel(({ Manifold, CrossSection, keep, place }) => {
     const contours = artworkContours(artwork);
     let image;
@@ -275,16 +279,22 @@ export function buildArtwork(preset, parts, artwork, { preview = false } = {}) {
       const hole = keep(CrossSection.circle(part.hole / 2 + 0.4, 48));
       return keep(hole.translate([part.u, -part.v]));
     });
+    if (onLid && settings.closure === 'screw') {
+      for (const [x, z] of getFastenerLayout(preset, settings).centers) {
+        const screw = keep(CrossSection.circle(COMPACT_SCREW.headRadius + 0.4, 48));
+        holes.push(keep(screw.translate([x, z])));
+      }
+    }
     const allowed = keep(CrossSection.difference([panel, ...holes]));
     const original = keep(CrossSection.intersection(image, allowed));
     if (original.isEmpty()) return { clipped: true };
 
     const { section, thin, removed, thickened } = nozzleArtwork(original, allowed, artwork, preview, CrossSection, keep);
-    const extrudeAt = (shape, height, base) =>
-      solidMesh(place(Manifold.extrude(shape, height), [0, base, 0], [-90, 0, 0]));
+    const base = onLid ? -settings.lidThickness : preset.h;
     let mesh;
     try {
-      mesh = section.isEmpty() ? null : extrudeAt(section, artwork.relief, preset.h);
+      mesh = section.isEmpty() ? null : solidMesh(place(Manifold.extrude(section, artwork.relief),
+        [0, base, 0], [onLid ? 90 : -90, 0, 0]));
       const warning = preview && thin && thin.area() > MIN_THIN_AREA;
       return {
         mesh,
@@ -453,19 +463,21 @@ function meshXml(mesh, id, mat, name) {
   return '<object id="'+id+'" type="model" name="'+name+'" pid="1" pindex="'+mat+'"><mesh><vertices>'+vertices.join('')+'</vertices><triangles>'+triangles.join('')+'</triangles></mesh></object>';
 }
 
-export function create3MFArchive(shell, lid, relief = null, color = null) {
+export function create3MFArchive(shell, lid, relief = null, color = null, mountingPanel = 'top') {
   // Keep the actual assembly coordinates in the 3MF, unlike separate STL
   // files which are arranged independently for printing.
   const artworkMaterial = relief ? '<base name="Artwork" displaycolor="' + artworkColor(color) + 'FF"/>' : '';
+  const onLid = mountingPanel === 'lid';
   const artworkObjects = relief ? meshXml(relief, 4, 2, 'Artwork') +
-    '<object id="5" type="model" name="Enclosure with artwork"><components>' +
-    '<component objectid="2"/><component objectid="4"/></components></object>' : '';
+    '<object id="5" type="model" name="' + (onLid ? 'Bottom lid' : 'Enclosure') + ' with artwork"><components>' +
+    '<component objectid="' + (onLid ? 3 : 2) + '"/><component objectid="4"/></components></object>' : '';
   const model = '<?xml version="1.0" encoding="UTF-8"?>' +
     '<model unit="millimeter" xml:lang="ko-KR" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">' +
     '<metadata name="Title">PEDALFORM enclosure assembly</metadata><resources>' +
     '<basematerials id="1"><base name="Enclosure" displaycolor="#8CA4A5FF"/><base name="Bottom lid" displaycolor="#6B888BFF"/>' + artworkMaterial + '</basematerials>' +
     meshXml(shell, 2, 0, 'Enclosure') + meshXml(lid, 3, 1, 'Bottom lid') + artworkObjects +
-    '</resources><build><item objectid="' + (relief ? 5 : 2) + '"/><item objectid="3"/></build></model>';
+    '</resources><build><item objectid="' + (relief && !onLid ? 5 : 2) + '"/><item objectid="' +
+    (relief && onLid ? 5 : 3) + '"/></build></model>';
   const files = {
     '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'),
     '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/></Relationships>'),
@@ -474,7 +486,7 @@ export function create3MFArchive(shell, lid, relief = null, color = null) {
   return zipSync(files, { level: 6 });
 }
 
-export function export3MF(shell, lid, prefix, relief, color) {
-  const archive = create3MFArchive(shell, lid, relief, color);
+export function export3MF(shell, lid, prefix, relief, color, mountingPanel) {
+  const archive = create3MFArchive(shell, lid, relief, color, mountingPanel);
   downloadBlob(new Blob([archive],{type:'model/3mf'}),prefix+'_Bambu_Studio.3mf');
 }

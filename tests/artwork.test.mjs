@@ -246,3 +246,30 @@ test('auto-thicken eases into a taper without steps along the printed outline', 
     material.dispose();
   }
 });
+
+test('lid relief stays outside the mounting face, clears its drill, and is grouped with the lid', async () => {
+  const settings = { ...DEFAULT_SETTINGS, mountingPanel: 'lid', lidThickness: 4 };
+  const artwork = sanitizeArtwork({ rows: ['1'], u: 4, v: -14, width: 20, relief: 0.8, color: '#6633ee' }, preset);
+  const parts = [{ face: 'top', hole: 6, u: 4, v: -14 }];
+  const body = await buildShell(preset, settings, parts);
+  const lid = await buildLid(preset, settings, parts);
+  const { mesh: relief } = await buildArtwork(preset, parts, artwork, { settings, preview: true });
+  const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  const mesh = new THREE.Mesh(relief.geometry, material);
+  const cast = (x, z) => new THREE.Raycaster(new THREE.Vector3(x, -6, z), new THREE.Vector3(0, 1, 0)).intersectObject(mesh);
+  try {
+    relief.geometry.computeBoundingBox();
+    assert.ok(Math.abs(relief.geometry.boundingBox.min.y + settings.lidThickness + artwork.relief) < 1e-5);
+    assert.ok(Math.abs(relief.geometry.boundingBox.max.y + settings.lidThickness) < 1e-5);
+    assert.equal(cast(4, 14).length, 0, 'lid drill remains clear of the relief');
+    assert.ok(cast(10, 14).length >= 2, 'visible relief lies beside the lid drill');
+    assert.equal(cast(10, -14).length, 0, 'relief keeps its direction when viewed from outside');
+    const model = strFromU8(unzipSync(create3MFArchive(body, lid, relief, artwork.color, settings.mountingPanel))['3D/3dmodel.model']);
+    assert.match(model, /<base name="Artwork" displaycolor="#6633eeFF"/);
+    assert.match(model, /<components><component objectid="3"\/><component objectid="4"\/><\/components>/);
+    assert.match(model, /<build><item objectid="2"\/><item objectid="5"\/><\/build>/);
+  } finally {
+    material.dispose();
+    [body, lid, relief].forEach(object => object.geometry.dispose());
+  }
+});
