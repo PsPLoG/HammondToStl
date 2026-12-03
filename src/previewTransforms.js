@@ -1,7 +1,7 @@
 import { Matrix4 } from 'three';
 
-// The lid and every mounted object share this rigid preview transform.
-export function previewAssemblyMatrix(height, flipped = false) {
+// Flip the shell and lid about the midpoint of the shell.
+export function enclosurePreviewMatrix(height, flipped = false) {
   const matrix = new Matrix4();
   if (flipped) {
     matrix.set(

@@ -20,10 +20,10 @@ import { applyKnobPreset } from './knobPresets.js';
 import { makePartReference, partBoardCollisions } from './partModels.js';
 import { CAD_CATALOG, loadCatalogCad, loadLocalCad, makeMountedCadPart, checkImportedCadBoards } from './externalCad.js';
 import { JACK_VARIANTS, jackVariant, setJackVariant } from './jackVariants.js';
-import { previewAssemblyMatrix } from './previewTransforms.js';
+import { enclosurePreviewMatrix } from './previewTransforms.js';
 import { ARTWORK_NOZZLES, artworkHeight, artworkSourcePaths, fitArtwork, readArtwork, sanitizeArtwork } from './artwork.js';
 import { useMeshPreview } from './useMeshPreview.js';
-import { faceScreenPoint, faceModelPoint, faceScreenClearances, lidDatumHeight, lidDatumScreenY } from './faceReference.js';
+import { faceScreenClearances, lidDatumHeight, lidDatumScreenY } from './faceReference.js';
 import './styles.css';
 
 const STORAGE_KEY = 'pedalform_project_v1';
@@ -109,22 +109,17 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
   const [snaps, setSnaps] = useState(null);
   const [artworkDrag, setArtworkDrag] = useState(null);
   const d = faceSize(settings.enclosure, face);
-  const flipped = !!settings.flipPreview;
   const preset = getPreset(settings.enclosure);
-  const screen = (u, v) => faceScreenPoint(face, u, v, flipped);
-  const modelCoords = (u, v) => faceModelPoint(face, u, v, flipped);
   const { rows, outline, maskWidth, maskHeight, vectorGroups } = artwork ?? {};
   const sourcePaths = useMemo(() => (rows || outline) ?
     artworkSourcePaths({ rows, outline, maskWidth, maskHeight, vectorGroups }) : [],
   [rows, outline, maskWidth, maskHeight, vectorGroups]);
   const shownArtwork = artworkDrag ?? artwork;
   const exactArtwork = artworkDrag ? null : artworkPreview;
-  const artworkCenter = shownArtwork && screen(shownArtwork.u, shownArtwork.v);
   const artworkHalfHeight = shownArtwork ? artworkHeight(shownArtwork) / 2 : 0;
   const focused = parts.find(p => p.id === selectedId && p.face === face) ?? null;
-  const focusedScreen = focused ? screen(focused.u, focused.v) : null;
   const inFace = parts.filter(p => p.face === face);
-  const datumY = lidDatumScreenY(face, preset, flipped);
+  const datumY = lidDatumScreenY(face, preset);
   const fasteners = face === 'top' ? getFastenerLayout(getPreset(settings.enclosure), settings) : null;
   const margin = Math.max(15, d.width * 0.18, d.height * 0.08);
   const vb = [-d.width / 2 - margin, -d.height / 2 - margin, d.width + margin * 2, d.height + margin * 2];
@@ -150,8 +145,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     if (e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
     onSelect(part.id);
-    const p = toLocal(e);
-    const raw = modelCoords(p.u, p.v);
+    const raw = toLocal(e);
     dragging.current = { kind: 'part', id: part.id, offU: part.u - raw.u, offV: part.v - raw.v };
     svgRef.current?.setPointerCapture(e.pointerId);
   };
@@ -159,8 +153,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     if (e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
     onBoardSelect(board.id);
-    const p = toLocal(e);
-    const raw = modelCoords(p.u, p.v);
+    const raw = toLocal(e);
     dragging.current = { kind: 'board', id: board.id, offU: board.x - raw.u, offV: board.z - raw.v };
     svgRef.current?.setPointerCapture(e.pointerId);
   };
@@ -169,22 +162,20 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     e.stopPropagation();
     e.currentTarget.focus();
     e.preventDefault();
-    const p = toLocal(e);
-    const raw = modelCoords(p.u, p.v);
+    const raw = toLocal(e);
     dragging.current = { kind: 'artwork', start: artwork, raw, resize, pointerId: e.pointerId };
     svgRef.current?.setPointerCapture(e.pointerId);
   };
   const updateDrag = e => {
     if (!dragging.current) return;
-    const screenPoint = toLocal(e);
-    const p = modelCoords(screenPoint.u, screenPoint.v);
+    const p = toLocal(e);
     if (dragging.current.kind === 'artwork') {
       const { start, raw, resize, pointerId } = dragging.current;
       if (e.pointerId !== pointerId) return;
       const du = p.u - raw.u;
       const dv = p.v - raw.v;
       const aspect = artworkHeight(start) / start.width;
-      const patch = resize ? { width: round1(start.width + 2 * (du + (flipped ? -dv : dv) * aspect) / (1 + aspect ** 2)) } :
+      const patch = resize ? { width: round1(start.width + 2 * (du + dv * aspect) / (1 + aspect ** 2)) } :
         { u: round1(start.u + du), v: round1(start.v + dv) };
       const next = fitArtwork({ ...start, ...patch }, preset);
       const changed = next.u !== start.u || next.v !== start.v || next.width !== start.width;
@@ -203,7 +194,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     const target = parts.find(x => x.id === dragging.current.id);
     if (!target) return;
     const moved = moveWithSnap(target, p.u + dragging.current.offU, p.v + dragging.current.offV, parts, settings, e.shiftKey);
-    setSnaps({ u: moved.snappedU === null ? null : screen(moved.snappedU, moved.v).u, v: moved.snappedV === null ? null : screen(moved.u, moved.snappedV).v });
+    setSnaps({ u: moved.snappedU, v: moved.snappedV });
     onMove(dragging.current.id, { u: moved.u, v: moved.v });
   };
   const endDrag = event => {
@@ -222,8 +213,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     event.preventDefault();
     event.stopPropagation();
     const step = event.shiftKey ? 5 : 0.5;
-    const { u, v } = modelCoords(move[0] * step, move[1] * step);
-    onArtworkChange({ u: artwork.u + u, v: artwork.v + v });
+    onArtworkChange({ u: artwork.u + move[0] * step, v: artwork.v + move[1] * step });
   };
   const resizeArtworkWithKey = event => {
     const direction = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key];
@@ -234,13 +224,13 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
       event.key === 'Home' ? 1 : preset.w;
     onArtworkChange({ width: round1(width) });
   };
-  const e = focused ? faceScreenClearances(focused, d, flipped) : null;
+  const e = focused ? faceScreenClearances(focused, d) : null;
   const neighbor = focused ? nearestNeighbor(focused, parts) : null;
   const textSize = clamp(Math.min(d.width, d.height) * 0.105, 2.9, 4.2);
   const r = focused ? focused.keepout / 2 : 0;
   return (
     <div className="diagram-wrap">
-      <div className="diagram-intro"><MousePointer2 size={14} /> 드래그해 위치 지정 <span className="shortcut">{flipped ? '하판 기준 반전 좌표 · ' : ''}Shift = 스냅 해제 · 방향키 이동</span></div>
+      <div className="diagram-intro"><MousePointer2 size={14} /> 드래그해 위치 지정 <span className="shortcut">Shift = 스냅 해제 · 방향키 이동</span></div>
       <svg ref={svgRef} className="face-svg" viewBox={vb.join(' ')} preserveAspectRatio="xMidYMid meet"
         aria-label={`${FACE_LABELS[face]} 부품 위치 편집기`}
         onPointerMove={updateDrag} onPointerUp={endDrag} onPointerCancel={endDrag} onLostPointerCapture={endDrag}
@@ -255,7 +245,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
         <g clipPath={`url(#${defId}-clip)`}>
           <rect x={-d.width/2} y={-d.height/2} width={d.width} height={d.height} fill={`url(#${defId}-grid)`} />
           {grid}
-          {face === 'top' && shownArtwork && <g transform={flipped ? 'scale(1 -1)' : undefined}>
+          {face === 'top' && shownArtwork && <g>
               <rect className="artwork-drag-frame" x={shownArtwork.u - shownArtwork.width / 2} y={shownArtwork.v - artworkHalfHeight}
                 width={shownArtwork.width} height={2 * artworkHalfHeight} tabIndex={0} role="button" aria-label="상판 이미지 위치 이동"
                 onPointerDown={e => startArtworkDrag(e)} onKeyDown={moveArtworkWithKey}>
@@ -270,7 +260,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
               </g>}
           </g>}
           {face === 'top' && boards.map(board => {
-            const shown = screen(board.x, board.z);
+            const shown = { u: board.x, v: board.z };
             return <g key={board.id} className="pcb-footprint" role="button" aria-label={board.name + ' 위치 이동'}
               onPointerDown={ev => startBoardDrag(ev, board)}>
               <rect x={shown.u - board.width/2} y={shown.v - board.length/2}
@@ -285,7 +275,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
             </g>;
           })}
           {fasteners?.centers.map(([x,z], i) => {
-            const shown = screen(x, z);
+            const shown = { u: x, v: z };
             return <g key={`post-${i}`} className="fastener-footprint" pointerEvents="none">
               <circle cx={shown.u} cy={shown.v} r={fasteners.radius} />
               <circle cx={shown.u} cy={shown.v} r={settings.closure === 'screw' ? FASTENER_SPEC.screwPilot / 2 : (settings.magnetDiameter + settings.magnetTolerance) / 2} className="fastener-bore" />
@@ -297,19 +287,19 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
             {snaps && snaps.u !== null && <line x1={snaps.u} y1={-d.height/2} x2={snaps.u} y2={d.height/2} className="snapline" />}
             {snaps && snaps.v !== null && <line x1={-d.width/2} y1={snaps.v} x2={d.width/2} y2={snaps.v} className="snapline" />}
             <g className="measurement">
-              <line x1={-d.width/2} y1={focusedScreen.v} x2={focusedScreen.u-r} y2={focusedScreen.v} />
-              <line x1={focusedScreen.u+r} y1={focusedScreen.v} x2={d.width/2} y2={focusedScreen.v} />
-              <line x1={focusedScreen.u} y1={-d.height/2} x2={focusedScreen.u} y2={focusedScreen.v-r} />
-              <line x1={focusedScreen.u} y1={focusedScreen.v+r} x2={focusedScreen.u} y2={d.height/2} />
-              {e.left > 3 && <text x={(-d.width/2+focusedScreen.u-r)/2} y={focusedScreen.v-2.1} textAnchor="middle">{e.left}</text>}
-              {e.right > 3 && <text x={(d.width/2+focusedScreen.u+r)/2} y={focusedScreen.v-2.1} textAnchor="middle">{e.right}</text>}
-              {e.top > 3 && <text x={focusedScreen.u + 2.4} y={(-d.height/2+focusedScreen.v-r)/2} dominantBaseline="middle">{e.top}</text>}
-              {e.bottom > 3 && <text x={focusedScreen.u + 2.4} y={(d.height/2+focusedScreen.v+r)/2} dominantBaseline="middle">{e.bottom}</text>}
+              <line x1={-d.width/2} y1={focused.v} x2={focused.u-r} y2={focused.v} />
+              <line x1={focused.u+r} y1={focused.v} x2={d.width/2} y2={focused.v} />
+              <line x1={focused.u} y1={-d.height/2} x2={focused.u} y2={focused.v-r} />
+              <line x1={focused.u} y1={focused.v+r} x2={focused.u} y2={d.height/2} />
+              {e.left > 3 && <text x={(-d.width/2+focused.u-r)/2} y={focused.v-2.1} textAnchor="middle">{e.left}</text>}
+              {e.right > 3 && <text x={(d.width/2+focused.u+r)/2} y={focused.v-2.1} textAnchor="middle">{e.right}</text>}
+              {e.top > 3 && <text x={focused.u + 2.4} y={(-d.height/2+focused.v-r)/2} dominantBaseline="middle">{e.top}</text>}
+              {e.bottom > 3 && <text x={focused.u + 2.4} y={(d.height/2+focused.v+r)/2} dominantBaseline="middle">{e.bottom}</text>}
               {neighbor && neighbor.dist > 0.01 && (() => {
-                const target = screen(neighbor.part.u, neighbor.part.v);
-                const dx = (target.u - focusedScreen.u)/neighbor.dist;
-                const dy = (target.v - focusedScreen.v)/neighbor.dist;
-                const ax = focusedScreen.u + dx*r, ay = focusedScreen.v + dy*r;
+                const target = neighbor.part;
+                const dx = (target.u - focused.u)/neighbor.dist;
+                const dy = (target.v - focused.v)/neighbor.dist;
+                const ax = focused.u + dx*r, ay = focused.v + dy*r;
                 const bx = target.u - dx*neighbor.part.keepout/2;
                 const by = target.v - dy*neighbor.part.keepout/2;
                 return <>
@@ -319,21 +309,20 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
               })()}
             </g>
             {datumY !== null && <g className="lid-height-guide" pointerEvents="none">
-              <line x1={focusedScreen.u} y1={focusedScreen.v} x2={focusedScreen.u} y2={datumY} />
-              <text x={focusedScreen.u + 2} y={(focusedScreen.v + datumY)/2 - 1.3}>{lidDatumHeight(focused, preset).toFixed(1)} mm</text>
+              <line x1={focused.u} y1={focused.v} x2={focused.u} y2={datumY} />
+              <text x={focused.u + 2} y={(focused.v + datumY)/2 - 1.3}>{lidDatumHeight(focused, preset).toFixed(1)} mm</text>
             </g>}
           </>}
           {inFace.map(p => {
             const meta = COMPONENTS[p.type];
             const active = focused?.id === p.id;
             const invalid = !!issueForPart(p, parts, settings);
-            const shown = screen(p.u, p.v);
             return <g key={p.id} onPointerDown={ev => startDrag(ev, p)} role="button" aria-label={`${meta.label} 선택 및 드래그`} className={`component-marker ${active ? 'selected' : ''}`}>
-              <circle cx={shown.u} cy={shown.v} r={p.keepout/2} fill={invalid ? '#ffe0df' : meta.color} fillOpacity={active ? 0.28 : 0.16} stroke={invalid ? '#de6660' : active ? '#1d8077' : '#849e9e'} strokeWidth={active ? 0.65 : 0.3} strokeDasharray={active ? '0' : '1.4 1.1'} />
-              <circle cx={shown.u} cy={shown.v} r={p.hole/2} fill={invalid ? '#8e3e3e' : '#273b43'} stroke={active ? '#a8ef90' : '#fff'} strokeWidth={active ? 0.75 : 0.45} />
-              <circle cx={shown.u} cy={shown.v} r={Math.max(5, p.keepout/2)} fill="transparent" />
-              <text x={shown.u} y={shown.v+1.1} textAnchor="middle" fill="white" fontWeight="800" fontSize={Math.min(3.2, p.hole*0.43)} pointerEvents="none">{meta.short === 'FOOT' ? 'FS' : meta.short === 'TOGGLE' ? 'T' : meta.short.slice(0,2)}</text>
-              {active && <circle cx={shown.u} cy={shown.v} r={p.keepout/2 + 1.65} fill="none" stroke="#288b7e" strokeWidth=".35" strokeDasharray="1.1 1.2" pointerEvents="none" />}
+              <circle cx={p.u} cy={p.v} r={p.keepout/2} fill={invalid ? '#ffe0df' : meta.color} fillOpacity={active ? 0.28 : 0.16} stroke={invalid ? '#de6660' : active ? '#1d8077' : '#849e9e'} strokeWidth={active ? 0.65 : 0.3} strokeDasharray={active ? '0' : '1.4 1.1'} />
+              <circle cx={p.u} cy={p.v} r={p.hole/2} fill={invalid ? '#8e3e3e' : '#273b43'} stroke={active ? '#a8ef90' : '#fff'} strokeWidth={active ? 0.75 : 0.45} />
+              <circle cx={p.u} cy={p.v} r={Math.max(5, p.keepout/2)} fill="transparent" />
+              <text x={p.u} y={p.v+1.1} textAnchor="middle" fill="white" fontWeight="800" fontSize={Math.min(3.2, p.hole*0.43)} pointerEvents="none">{meta.short === 'FOOT' ? 'FS' : meta.short === 'TOGGLE' ? 'T' : meta.short.slice(0,2)}</text>
+              {active && <circle cx={p.u} cy={p.v} r={p.keepout/2 + 1.65} fill="none" stroke="#288b7e" strokeWidth=".35" strokeDasharray="1.1 1.2" pointerEvents="none" />}
             </g>;
           })}
         </g>
@@ -341,7 +330,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
           role="slider" aria-label="상판 이미지 너비 조절" aria-valuemin={1}
           aria-valuemax={fitArtwork({ ...artwork, width: preset.w }, preset).width} aria-valuenow={shownArtwork.width}
           aria-valuetext={`${round1(shownArtwork.width)} mm`}
-          transform={`translate(${artworkCenter.u + shownArtwork.width / 2} ${artworkCenter.v + artworkHalfHeight})`}
+          transform={`translate(${shownArtwork.u + shownArtwork.width / 2} ${shownArtwork.v + artworkHalfHeight})`}
           onPointerDown={e => startArtworkDrag(e, true)} onKeyDown={resizeArtworkWithKey}>
           <title>드래그 또는 방향키로 이미지 크기 조절</title>
           <rect x="0" y="0" width="8" height="8" fill="transparent" />
@@ -350,7 +339,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
         </g>}
         {datumY !== null && <g className="lid-datum" pointerEvents="none">
           <line x1={-d.width/2} y1={datumY} x2={d.width/2} y2={datumY} />
-          <text x={-d.width/2 + 2} y={flipped ? datumY - 2 : datumY + 4}>하판 접합 기준 Y=0</text>
+          <text x={-d.width/2 + 2} y={datumY + 4}>하판 접합 기준 Y=0</text>
         </g>}
         <g className="dimension-text" fontSize={textSize}>
           <text x="0" y={-d.height/2-6.5} textAnchor="middle">{mm(d.width)}</text>
@@ -358,7 +347,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
           <text x={d.width/2 + 2} y={d.height/2 + 7} textAnchor="end" fontSize={textSize*.82}>1 unit = 1 mm</text>
         </g>
       </svg>
-      <div className="diagram-footer"><span><i className="diagram-dot filled" /> 절삭 홀</span><span>하판 기준 {flipped ? '반전' : '원위치'} · 홀/가이드 동기화</span><span><i className="diagram-dot outlined" /> 부품 간섭 영역</span><span><i className="diagram-line" /> 실시간 치수</span>{face === 'top' && <><span className="fastener-legend">◌ 하판 체결부 투영</span><span className="pcb-legend">▧ PCB 내부 투영</span></>}</div>
+      <div className="diagram-footer"><span><i className="diagram-dot filled" /> 절삭 홀</span><span>하판 기준 · 홀/가이드 동기화</span><span><i className="diagram-dot outlined" /> 부품 간섭 영역</span><span><i className="diagram-line" /> 실시간 치수</span>{face === 'top' && <><span className="fastener-legend">◌ 하판 체결부 투영</span><span className="pcb-legend">▧ PCB 내부 투영</span></>}</div>
     </div>
   );
 }
@@ -427,27 +416,20 @@ function ArtworkWarning({ path, thinPath, preset, height }) {
   </mesh>;
 }
 
-function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, onFace, boards, selectedBoardId, onBoardSelect, showCornerFill, showParts, cadAssets, artwork, showArtworkWarning }) {
+function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, onFace, boards, selectedBoardId, onBoardSelect, showCornerFill, showParts, cadAssets, artwork, showArtworkWarning, wire }) {
+  const enclosureMatrix = useMemo(() => enclosurePreviewMatrix(preset.h, settings.flipPreview), [preset.h, settings.flipPreview]);
   const artworkGeometry = model?.artwork?.mesh?.geometry;
   if (!model?.shell || !model?.lid) return null;
   const selected = parts.find(p => p.id === selectedId);
   const clickShell = e => {
     e.stopPropagation();
-    const n = e.face?.normal;
-    if (!n) return;
-    const transformed = n.clone().transformDirection(e.object.matrixWorld);
-    // Restore the original CAD face normal when the parent preview is flipped;
-    // otherwise front/back/left/right become misidentified on click.
-    if (settings.flipPreview) transformed.applyAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI);
-    let face = 'top';
-    if (Math.abs(transformed.y) > Math.max(Math.abs(transformed.x), Math.abs(transformed.z))) {
-      face = transformed.y > 0 ? 'top' : 'top';
-    } else if (Math.abs(transformed.z) > Math.abs(transformed.x)) {
-      face = transformed.z > 0 ? 'front' : 'back';
-    } else {
-      face = transformed.x > 0 ? 'right' : 'left';
-    }
-    onFace(face);
+    const normal = e.face?.normal;
+    if (!normal) return;
+    // Raycast face normals are in the shell's CAD coordinates.
+    const { x, y, z } = normal;
+    if (Math.abs(y) > Math.max(Math.abs(x), Math.abs(z))) onFace('top');
+    else if (Math.abs(z) > Math.abs(x)) onFace(z > 0 ? 'front' : 'back');
+    else onFace(x > 0 ? 'right' : 'left');
   };
   const highlights = parts.map(p => {
     const x = partWorld(p, preset, settings.wall, settings.wall / 2 + 1.3);
@@ -463,14 +445,21 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
   });
   const label = selected ? partWorld(selected, preset, settings.wall, settings.wall / 2 + 6.5).position : null;
   return <>
-    <mesh name="enclosure-shell" geometry={model.shell.geometry} onClick={clickShell}>
-      <meshStandardMaterial color="#8ca4a5" metalness={0.47} roughness={0.36} side={THREE.DoubleSide} flatShading
-        transparent={!!settings.xray} opacity={settings.xray ? .24 : 1} depthWrite={!settings.xray} />
-    </mesh>
-    {settings.showLid && <mesh geometry={model.lid.geometry} position={[0, settings.exploded ? -14 : 0, 0]}>
-      <meshStandardMaterial color="#6b888b" metalness={0.38} roughness={0.42} side={THREE.DoubleSide} flatShading />
-    </mesh>}
-    {boards.map(board => <mesh key={board.id} position={[board.x, board.bottomY + board.thickness/2, board.z]}
+    <group name="enclosure-panels" matrix={enclosureMatrix} matrixAutoUpdate={false}
+      onUpdate={panels => panels.updateMatrixWorld(true)}>
+      <mesh name="enclosure-shell" geometry={model.shell.geometry} onClick={clickShell}>
+        <meshStandardMaterial color="#8ca4a5" metalness={0.47} roughness={0.36} side={THREE.DoubleSide} flatShading
+          transparent={!!settings.xray} opacity={settings.xray ? .24 : 1} depthWrite={!settings.xray} />
+      </mesh>
+      {settings.showLid && <mesh name="enclosure-lid" geometry={model.lid.geometry} position={[0, settings.exploded ? -14 : 0, 0]}>
+        <meshStandardMaterial color="#6b888b" metalness={0.38} roughness={0.42} side={THREE.DoubleSide} flatShading />
+      </mesh>}
+      {wire && <mesh geometry={model.shell.geometry}>
+        <meshBasicMaterial color="#487779" wireframe transparent opacity={0.22} depthTest={false} />
+      </mesh>}
+      {showCornerFill && <CornerFillOverlay preset={preset} settings={settings} />}
+    </group>
+    {boards.map(board => <mesh key={board.id} name={`pcb:${board.id}`} position={[board.x, board.bottomY + board.thickness/2, board.z]}
       onClick={event => { event.stopPropagation(); onBoardSelect(board.id); }}>
       <boxGeometry args={[board.width, board.thickness, board.length]} />
       <meshStandardMaterial color={board.id === selectedBoardId ? '#6bdfaa' : '#27946f'}
@@ -482,7 +471,6 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
     {showArtworkWarning && model.artwork?.thinPath && artwork &&
       <ArtworkWarning path={model.artwork.path} thinPath={model.artwork.thinPath} preset={preset} height={preset.h + artwork.relief} />}
     {showParts && parts.map(part => <MountedPart key={part.id} part={part} preset={preset} wall={settings.wall} asset={cadAssets[part.id]} />)}
-    {showCornerFill && <CornerFillOverlay preset={preset} settings={settings} />}
     {highlights}
     {selected && label && <Html position={label} center zIndexRange={[10, 0]} style={{ pointerEvents: 'none' }}>
       <div className="three-label">{COMPONENTS[selected.type].short} <b>Ø {selected.hole.toFixed(1)}</b></div>
@@ -495,9 +483,6 @@ function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, on
   const [wire, setWire] = useState(false);
   const [showCornerFill, setShowCornerFill] = useState(false);
   const [showParts, setShowParts] = useState(true);
-  // Preview-only: rotate the whole assembly about its body midpoint.
-  // The original CAD and STL/3MF export coordinate systems remain unchanged.
-  const assemblyMatrix = useMemo(() => previewAssemblyMatrix(preset.h, settings.flipPreview), [preset.h, settings.flipPreview]);
   return <div className="preview-content">
     <div className="preview-floating"><span className="live-dot" />{computing ? 'UPDATING MESH' : model?.error ? 'MESH ERROR' : 'LIVE MODEL'}</div>
     <div className="preview-actions">
@@ -514,13 +499,7 @@ function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, on
         <ambientLight intensity={1.55} />
         <directionalLight position={[110, 170, 90]} intensity={2.4} />
         <directionalLight position={[-100, 50, -80]} intensity={0.9} />
-        <group name="enclosure-assembly" matrix={assemblyMatrix} matrixAutoUpdate={false}
-          onUpdate={assembly => assembly.updateMatrixWorld(true)}>
-          <VisibleModel model={model} preset={preset} settings={settings} parts={parts} selectedId={selectedId} onSelect={onSelect} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={onBoardSelect} showCornerFill={showCornerFill} showParts={showParts} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={showArtworkWarning} />
-          {wire && model?.shell && <mesh geometry={model.shell.geometry}>
-            <meshBasicMaterial color="#487779" wireframe transparent opacity={0.22} depthTest={false} />
-          </mesh>}
-        </group>
+        <VisibleModel model={model} preset={preset} settings={settings} parts={parts} selectedId={selectedId} onSelect={onSelect} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={onBoardSelect} showCornerFill={showCornerFill} showParts={showParts} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={showArtworkWarning} wire={wire} />
         <gridHelper args={[Math.max(200, preset.l * 2), 20, '#9db4b3', '#cedbd9']} position={[0, -21, 0]} />
         <OrbitControls makeDefault target={[0, preset.h / 2, 0]} enableDamping minDistance={50} maxDistance={470} maxPolarAngle={Math.PI * 0.88} />
       </Canvas>
@@ -679,8 +658,7 @@ function TopMenu({ settings, setSettings, face, onAdd, boards, selectedBoardId, 
 
 function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete, issueCount, cadAssets, onCatalogCad, onLocalCad, onRemoveCad, onAdjustCad, cadLoading, cadErrors }) {
   const selectedPreset = getPreset(settings.enclosure);
-  const shown = selected ? faceScreenPoint(selected.face, selected.u, selected.v, !!settings.flipPreview) : null;
-  const d = selected ? faceScreenClearances(selected, faceSize(settings.enclosure, selected.face), !!settings.flipPreview) : null;
+  const d = selected ? faceScreenClearances(selected, faceSize(settings.enclosure, selected.face)) : null;
   const next = selected ? nearestNeighbor(selected, parts) : null;
   const issue = selected ? issueForPart(selected, parts, settings) : null;
   return <aside className="inspector">
@@ -688,13 +666,13 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
     {!selected ? <div className="empty-inspector"><div className="empty-inspector-icon"><MousePointer2 size={25} /></div><h3>부품을 선택하세요</h3><p>2D 도면에서 부품을 클릭하면<br />좌표, 가공 치수, 벽 간격이 표시됩니다.</p><span>SELECT AN ELEMENT</span></div> : <div className="inspector-body">
       <div className="selected-meta"><div className="inspector-symbol" style={{ '--accent': COMPONENTS[selected.type].color }}>{COMPONENTS[selected.type].glyph}</div><div><span>SELECTED COMPONENT</span><h3>{COMPONENTS[selected.type].label}</h3><small>{FACE_LABELS[selected.face]} · {COMPONENTS[selected.type].short}</small></div></div>
       <div className="inspector-section"><h4><Crosshair size={15} /> 위치 <span>CENTER ORIGIN</span></h4><div className="two-fields">
-        <NumberField label="화면 X / U" value={shown.u} onCommit={u => onUpdate(selected.id, { u: faceModelPoint(selected.face, u, shown.v, !!settings.flipPreview).u })} />
-        <NumberField label="화면 Y / V" value={shown.v} onCommit={v => onUpdate(selected.id, { v: faceModelPoint(selected.face, shown.u, v, !!settings.flipPreview).v })} />
+        <NumberField label="화면 X / U" value={selected.u} onCommit={u => onUpdate(selected.id, { u })} />
+        <NumberField label="화면 Y / V" value={selected.v} onCommit={v => onUpdate(selected.id, { v })} />
       </div>
       {selected.face !== 'top' && <div className="two-fields">
         <NumberField label="하판 접합면 기준 홀 중심 높이" value={lidDatumHeight(selected, selectedPreset)} min={0} max={selectedPreset.h} onCommit={height => onUpdate(selected.id, { v: round1(selectedPreset.h / 2 - height) })} />
       </div>}
-      <p className="micro-help">하판이 본체와 맞닿는 면을 Y=0 mm로 사용합니다. 반전 시 홀·간섭 원·가이드라인·편집 좌표가 함께 반전되며 STL 가공 위치는 유지됩니다.</p></div>
+      <p className="micro-help">하판이 본체와 맞닿는 면을 Y=0 mm로 사용합니다.</p></div>
       {selected.type === 'audioJack' && <div className="inspector-section"><h4><Box size={15} /> 인풋/아웃풋 잭 타입</h4>
         <select className="cad-select" value={jackVariant(selected).id} onChange={event => { onUpdate(selected.id, setJackVariant(selected, event.target.value)); onRemoveCad(selected.id); }}>
           {Object.values(JACK_VARIANTS).map(variant => <option key={variant.id} value={variant.id}>{variant.label}</option>)}
@@ -1067,19 +1045,17 @@ export default function App() {
       const direction = { ArrowUp:[0,-1], ArrowDown:[0,1], ArrowLeft:[-1,0], ArrowRight:[1,0] }[e.key];
       if (!direction) return;
       e.preventDefault();
+      const delta = e.shiftKey ? 5 : 0.5;
+      const [du, dv] = direction.map(axis => axis * delta);
       if (selectedBoardId) {
         const board = boards.find(b => b.id === selectedBoardId);
         if (!board) return;
-        const delta = e.shiftKey ? 5 : 0.5;
-        const moved = faceModelPoint('top', direction[0]*delta, direction[1]*delta, !!settings.flipPreview);
-        dragBoard(board.id, { x: board.x + moved.u, z: board.z + moved.v });
+        dragBoard(board.id, { x: board.x + du, z: board.z + dv });
         return;
       }
       const part = parts.find(p => p.id === selectedId);
       if (!part) return;
-      const delta = e.shiftKey ? 5 : 0.5;
-      const dir = faceModelPoint(part.face, direction[0]*delta, direction[1]*delta, !!settings.flipPreview);
-      const moved = moveWithSnap(part, part.u + dir.u, part.v + dir.v, parts, settings, true);
+      const moved = moveWithSnap(part, part.u + du, part.v + dv, parts, settings, true);
       updatePart(selectedId, { u:moved.u, v:moved.v });
     };
     window.addEventListener('keydown', onKey);
@@ -1126,7 +1102,7 @@ export default function App() {
           </section>
           <section className="model-panel">
             <div className="panel-top"><div><span className="panel-index">B / 3D PREVIEW</span><h2>실시간 3D 모델</h2></div><div className="panel-top-icon"><Box size={18} /></div></div>
-            <div className="model-toolbar"><button onClick={() => setSettings(s => ({ ...s, showLid: !s.showLid }))} className={settings.showLid ? 'active' : ''}>{settings.showLid ? <Eye size={15} /> : <EyeOff size={15} />} 하판</button><button disabled={!settings.showLid} onClick={() => setSettings(s => ({ ...s, exploded: !s.exploded }))} className={settings.exploded ? 'active' : ''}><Layers3 size={15} /> 분해도</button><button onClick={() => setSettings(s => ({ ...s, xray: !s.xray }))} className={settings.xray ? 'active' : ''}><Eye size={15} /> 내부 보기</button><button type="button" title="케이스 전체를 180° 뒤집어 하판이 위로 오도록 표시합니다 (STL/3MF에는 영향 없음)" aria-pressed={!!settings.flipPreview} onClick={() => setSettings(s => ({ ...s, flipPreview: !s.flipPreview }))} className={settings.flipPreview ? 'active' : ''}><RotateCcw size={15} /> {settings.flipPreview ? '원위치' : '하판 위로'}</button><div className="model-toolbar-hint">ORBIT / ZOOM</div></div>
+            <div className="model-toolbar"><button onClick={() => setSettings(s => ({ ...s, showLid: !s.showLid }))} className={settings.showLid ? 'active' : ''}>{settings.showLid ? <Eye size={15} /> : <EyeOff size={15} />} 하판</button><button disabled={!settings.showLid} onClick={() => setSettings(s => ({ ...s, exploded: !s.exploded }))} className={settings.exploded ? 'active' : ''}><Layers3 size={15} /> 분해도</button><button onClick={() => setSettings(s => ({ ...s, xray: !s.xray }))} className={settings.xray ? 'active' : ''}><Eye size={15} /> 내부 보기</button><button type="button" title="3D에서 본체와 하판을 180° 뒤집고 부품과 이미지는 현재 위치에 표시합니다" aria-pressed={!!settings.flipPreview} onClick={() => setSettings(s => ({ ...s, flipPreview: !s.flipPreview }))} className={settings.flipPreview ? 'active' : ''}><RotateCcw size={15} /> {settings.flipPreview ? '원위치' : '하판 위로'}</button><div className="model-toolbar-hint">ORBIT / ZOOM</div></div>
             <ModelPreview model={model} computing={computing} settings={settings} preset={preset} parts={parts} selectedId={selectedId} onSelect={selectPart} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={Boolean(artworkPreview && (artwork?.thinMode === 'warn' || showThickenWarning))} onToggleXray={() => setSettings(previous => ({...previous, xray: !previous.xray}))} />
             <div className="panel-footnote"><span>CSG / 실제 관통 홀 반영</span><span className="mono">MM · STL READY</span></div>
           </section>
