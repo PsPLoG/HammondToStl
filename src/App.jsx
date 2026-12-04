@@ -685,11 +685,15 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
         {open === 'components' && <div className="top-menu-panel" id="menu-components" role="region" aria-label="부품 라이브러리">
 <div className="aside-head"><span className="section-eyebrow">03 / COMPONENTS</span><h2>부품 라이브러리</h2><p>선택한 면에 부품을 추가하세요.</p></div>
       <div className="component-palette">
-        {Object.entries(COMPONENTS).map(([type, m]) => <button key={type} className="palette-item" onClick={() => addAndClose(type)} title={`${m.hint} · 홀 Ø${m.hole} mm`}>
-          <span className="palette-symbol" style={{ '--color': m.color }}>{m.glyph}</span>
-          <span className="palette-name"><b>{m.label}</b><small>Ø {m.hole.toFixed(1)} mm</small></span>
-          <Plus size={16} className="palette-plus" />
-        </button>)}
+        {Object.entries(COMPONENTS).map(([type, m]) => {
+          const part = newPartDefaults('', type, face, settings.enclosure);
+          const variant = part.jackType ? jackVariant(part) : hardwarePreset(part);
+          return <button key={type} className="palette-item" onClick={() => addAndClose(type)} title={`${variant?.label ?? m.hint} · 홀 Ø${part.hole} mm`}>
+            <span className="palette-symbol" style={{ '--color': m.color }}>{m.glyph}</span>
+            <span className="palette-name"><b>{m.label}</b><small>Ø {part.hole.toFixed(1)} mm</small></span>
+            <Plus size={16} className="palette-plus" />
+          </button>;
+        })}
       </div>
       <div className="palette-hint"><Info size={14} /> 기본 홀 지름은 예시입니다. 실부품 데이터시트에 맞게 변경하세요.</div>
         </div>}
