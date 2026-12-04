@@ -21,6 +21,15 @@ function orderedDistances(preferred, min, max, step = 1) {
   return [...values].sort((a, b) => Math.abs(a - preferred) - Math.abs(b - preferred));
 }
 
+function positionKnobs(pots, rows, pitch, rowPitch, firstRow, height) {
+  let index = 0;
+  return rows.flatMap((length, row) => Array.from({ length }, (_, column) => {
+    const offset = column - (length - 1) / 2;
+    return { ...pots[index++], u: Math.sign(offset) * round1(Math.abs(offset) * pitch),
+      v: round1(firstRow - height / 2 + row * rowPitch) };
+  }));
+}
+
 export function applyKnobPreset(count, parts, settings, checkPosition = () => true, variant) {
   if (!Number.isInteger(count) || count < 1 || count > 6) {
     return { parts, error: '노브 개수는 1~6개입니다.' };
@@ -56,6 +65,7 @@ export function applyKnobPreset(count, parts, settings, checkPosition = () => tr
   const minTop = settings.edgeClearance + diameter / 2;
   const compact = pots.every(part => part.hardwareVariant === 'potDip');
   const canRotate = count === 4 && pots.some(part => part.potAngle === undefined);
+  let planarFallback;
   const fixedFits = new Map();
   const fitsFixedParts = part => {
     const key = [part.id, part.u, part.v, part.potAngle].join('/');
@@ -91,18 +101,20 @@ export function applyKnobPreset(count, parts, settings, checkPosition = () => tr
       for (const top of starts) {
         const candidateScore = score + Math.abs(top - firstRow);
         if (best && candidateScore >= best.score) break;
-        let index = 0;
-        const positioned = rows.flatMap((length, row) => Array.from({ length }, (_, column) => {
-          const offset = column - (length - 1) / 2;
-          return { ...pots[index++], u: Math.sign(offset) * round1(Math.abs(offset) * pitch),
-            v: round1(top - height / 2 + row * rowPitch) };
-        }));
+        const positioned = positionKnobs(pots, rows, pitch, rowPitch, top, height);
+        const describe = arranged => ({ parts: [...other, ...arranged], count, rows, layout: rows.join('·'),
+          firstRow: round1(top), pitch: round1(pitch), rowPitch: round1(rowPitch), score: candidateScore });
+        if (!planarFallback || candidateScore < planarFallback.score) {
+          const all = [...other, ...positioned];
+          if (positioned.every(part => !issueForPart(part, all, settings))) {
+            planarFallback = { ...describe(positioned), needsAdjustment: true };
+          }
+        }
         for (const angles of anglePlans) {
           const arranged = positioned.map((part, i) =>
             part.potAngle === undefined && angles[i] ? { ...part, potAngle: angles[i] } : part);
           if (!arranged.every(fitsFixedParts) || arranged.some(part => issueForPart(part, arranged, settings))) continue;
-          best = { parts: [...other, ...arranged], count, rows, layout: rows.join('·'),
-            firstRow: round1(top), pitch: round1(pitch), rowPitch: round1(rowPitch), score: candidateScore };
+          best = describe(arranged);
           break;
         }
         if (best?.score === candidateScore) break;
@@ -110,5 +122,22 @@ export function applyKnobPreset(count, parts, settings, checkPosition = () => tr
     }
     if (best) return best;
   }
-  return { parts, error: '현재 케이스와 다른 부품의 여유 공간에 ' + count + '노브를 배치할 수 없습니다. 큰 케이스를 선택하거나 기존 부품을 이동하세요.' };
+  if (planarFallback) return planarFallback;
+
+  // Keep the preset editable even when the clearance envelopes cannot fit.
+  // Fit the drill centres into the panel and let layout validation show conflicts.
+  const rows = ROW_PATTERNS[count].find(pattern => Math.max(...pattern) <= 2);
+  const columns = Math.max(...rows);
+  const drillMargin = Math.max(...pots.map(part => part.hole / 2)) + settings.edgeClearance;
+  const marginU = Math.min(drillMargin, width / 2);
+  const marginV = Math.min(drillMargin, height / 2);
+  const pitch = columns === 1 ? 0 : round1(Math.min(count === 4 && settings.enclosure === '1590B' ? 34 : Math.max(17, minPitch), width - 2 * marginU));
+  const rowPitch = rows.length === 1 ? 0 : Math.floor(Math.min(compact ? 17 : Math.max(23, minPitch),
+    (height - 2 * marginV) / (rows.length - 1)) * 10) / 10;
+  const lastStart = height - marginV - rowPitch * (rows.length - 1);
+  const firstRow = round1(Math.max(marginV, Math.min(compact ? 17 : 22, lastStart)));
+  const positioned = positionKnobs(pots, rows, pitch, rowPitch, firstRow, height);
+  const draft = [...other, ...positioned];
+  const needsAdjustment = positioned.some(part => issueForPart(part, draft, settings) || !checkPosition(part));
+  return { parts: draft, count, rows, layout: rows.join('·'), firstRow, pitch, rowPitch, needsAdjustment };
 }

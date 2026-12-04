@@ -722,15 +722,14 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
       <div className="knob-presets">
         {knobPlans.map((result, index) => {
           const count = index + 1;
-          return <button key={count} type="button" disabled={!!result.error} onClick={() => presetAndClose(result)}
-            title={result.error ?? `위에서부터 ${result.rows.join(', ')}개 · 첫 줄 ${mm(result.firstRow)} · 가로 ${result.pitch ? mm(result.pitch) : '한 열'} · 세로 ${result.rowPitch ? mm(result.rowPitch) : '한 줄'}`}>
+          return <button key={count} type="button" onClick={() => presetAndClose(result)}
+            title={`위에서부터 ${result.rows.join(', ')}개 · 첫 줄 ${mm(result.firstRow)} · 가로 ${result.pitch ? mm(result.pitch) : '한 열'} · 세로 ${result.rowPitch ? mm(result.rowPitch) : '한 줄'}`}>
             <span className="knob-pattern" aria-hidden="true">
-              {result.rows?.map((length, row) => <span key={row}>
+              {result.rows.map((length, row) => <span key={row}>
                 {Array.from({ length }, (_, column) => <i key={column} />)}
               </span>)}
             </span>
             <span>{count} <small>노브</small></span>
-            {result.error && <small>배치 불가</small>}
           </button>;
         })}
       </div>
@@ -813,7 +812,7 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
             {[0, 90, 180, 270].map(angle => <option key={angle} value={angle}>{angle}°</option>)}
           </select>
         </label>}
-        <a href={spec.source ?? PEDALPARTS_SOURCE} target="_blank" rel="noopener noreferrer" className="micro-help">PedalParts 부품 자료 ↗</a>
+        <a href={spec.source ?? PEDALPARTS_SOURCE} target="_blank" rel="noopener noreferrer" className="micro-help">부품 도면 및 자료 ↗</a>
       </div>}
       {body && <p className="micro-help">{(spec?.sideView || selected.type === 'audioJack') ? '측면 도면' : '내부 몸체'} {body.join(' × ')} mm</p>}
       <div className="inspector-section"><h4><CircleDot size={15} /> 가공 지름</h4><div className="two-fields">
@@ -831,7 +830,7 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
         <p className="micro-help">STEP/STP, IGES/IGS, BREP, STL, OBJ, GLB, WRL/VRML 파일을 불러올 수 있습니다.</p>
         {!cadAssets[selected.id] && selected.type === 'dcJack' && hasPartReference(selected) &&
           (selected.hardwareVariant === 'dc201'
-            ? <p className="micro-help">PedalParts 도면 기준 흰색 DC201 참고 모델입니다.</p>
+            ? <p className="micro-help">측면 도면 기준 흰색 DC201 참고 모델입니다.</p>
             : <p className="micro-help">기본 모델은 흰색 DC-022 2.1 mm 참고 모델입니다. <a href="https://www.taydaelectronics.com/datasheets/A-2237.pdf" target="_blank" rel="noopener noreferrer">치수 도면</a></p>)}
         {!cadAssets[selected.id] && selected.type === 'potentiometer' && hasPartReference(selected) &&
           <p className="micro-help">부품과 단자 외형을 재현한 참고 모델입니다. PCB 체결 치수는 실부품과 확인하세요.</p>}
@@ -1103,7 +1102,11 @@ export default function App() {
     setSelectedId(result.parts.find(p => p.type === 'potentiometer' && p.face === 'top')?.id ?? null);
     setSelectedBoardId(null);
     setActiveFace('top');
-    notify(result.count + '노브 프리셋을 적용했습니다.');
+    if (result.needsAdjustment) {
+      notify(`${result.count}노브 프리셋을 적용했습니다. 빨간색으로 표시된 부품의 간격을 조정하세요.`, 'error');
+    } else {
+      notify(result.count + '노브 프리셋을 적용했습니다.');
+    }
   };
   const addPart = (type) => {
     const meta = COMPONENTS[type];

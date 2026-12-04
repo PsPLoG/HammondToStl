@@ -25,7 +25,7 @@ export const COMPONENTS = {
   led: { label: 'LED', short: 'LED', hole: 5.0, keepout: 9.0, color: '#ffd381', glyph: '✳', hint: '5 mm 패널 LED 예시' },
   footswitch: { label: '풋스위치', short: 'FOOT', hole: 12.0, keepout: 25.0, color: '#ffad9b', glyph: '⊕', hint: '3PDT 풋스위치 예시' },
   toggle: { label: '토글 스위치', short: 'TOGGLE', hole: 5.0, keepout: 10.35, color: '#c8b4f9', glyph: '⌁', hint: '미니 토글 예시' },
-  rotary: { label: '로터리 스위치', short: 'ROT', hole: 9, keepout: 19, color: '#dbb6ff', glyph: '◈', hint: 'PedalParts 3단 로터리' },
+  rotary: { label: '로터리 스위치', short: 'ROT', hole: 9, keepout: 19, color: '#dbb6ff', glyph: '◈', hint: '3단 로터리' },
   dcJack: { label: 'DC 전원 잭', short: 'DC', hole: 12.0, keepout: 19.0, color: '#8cdbd0', glyph: '⏚', hint: '패널 DC 잭 예시' },
 };
 

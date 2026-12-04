@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_PARTS, DEFAULT_SETTINGS } from '../src/presets.js';
 import { applyKnobPreset } from '../src/knobPresets.js';
-import { layoutIssues } from '../src/layout.js';
+import { faceSize, layoutIssues } from '../src/layout.js';
 import { setHardwarePreset, setKnobDiameter } from '../src/hardwarePresets.js';
 
 test('all six knob counts generate valid spaced templates for 1590B', () => {
@@ -24,11 +24,16 @@ test('knob preset preserves other components and does not accumulate knobs', () 
   const originalOthers=DEFAULT_PARTS.filter(p=>p.type!=='potentiometer');
   for (const other of originalOthers) assert.ok(b.parts.some(x=>x.id===other.id));
 });
-test('unfittable templates never mutate existing layout', () => {
-  const settings={...DEFAULT_SETTINGS,enclosure:'1590A'};
-  const a=applyKnobPreset(6,DEFAULT_PARTS,settings);
-  assert.ok(a.error);
-  assert.equal(a.parts,DEFAULT_PARTS);
+test('a crowded case still receives all six drill centres inside the panel', () => {
+  const settings = { ...DEFAULT_SETTINGS, enclosure: '1590A' };
+  const { width, height } = faceSize(settings.enclosure, 'top');
+  const result = applyKnobPreset(6, DEFAULT_PARTS, settings);
+  assert.equal(result.error, undefined);
+  assert.equal(result.needsAdjustment, true);
+  const pots = result.parts.filter(part => part.type === 'potentiometer');
+  assert.equal(pots.length, 6);
+  assert.ok(pots.every(part => Math.abs(part.u) + part.hole / 2 < width / 2 &&
+    Math.abs(part.v) + part.hole / 2 < height / 2));
 });
 
 
@@ -72,11 +77,14 @@ test('1590B templates keep centred rows, the reference triangle and aligned six-
   assert.equal(first[0], -first[1]);
 });
 
-test('larger presets leave the default battery layout intact when the 19 mm knobs do not fit', () => {
+test('larger presets place every knob without moving non-knob hardware when clearance is insufficient', () => {
   for (const count of [5, 6]) {
     const result = applyKnobPreset(count, DEFAULT_PARTS, DEFAULT_SETTINGS);
-    assert.match(result.error, /여유 공간/);
-    assert.equal(result.parts, DEFAULT_PARTS);
+    assert.equal(result.needsAdjustment, true);
+    assert.equal(result.parts.filter(part => part.type === 'potentiometer').length, count);
+    assert.deepEqual(result.parts.filter(part => part.type !== 'potentiometer'),
+      DEFAULT_PARTS.filter(part => part.type !== 'potentiometer'));
+    assert.ok(layoutIssues(result.parts, DEFAULT_SETTINGS).length);
   }
 });
 
@@ -96,12 +104,13 @@ test('1590B uses the saved 34 by 27 mm four-knob grid and keeps all other hardwa
   }
 });
 
-test('presets move the reference grid away from a PCB obstruction or leave the layout intact', () => {
+test('presets avoid PCB obstructions when possible and provide an editable layout otherwise', () => {
   const canPlace = part => part.v > -27;
   const adjusted = applyKnobPreset(4, [], DEFAULT_SETTINGS, canPlace);
   assert.ok(adjusted.parts.every(canPlace));
   assert.ok(adjusted.firstRow > 29);
   const blocked = applyKnobPreset(1, DEFAULT_PARTS, DEFAULT_SETTINGS, () => false);
-  assert.ok(blocked.error);
-  assert.equal(blocked.parts, DEFAULT_PARTS);
+  assert.equal(blocked.needsAdjustment, true);
+  assert.equal(blocked.parts.filter(part => part.type === 'potentiometer').length, 1);
+  assert.deepEqual(layoutIssues(blocked.parts, DEFAULT_SETTINGS), []);
 });

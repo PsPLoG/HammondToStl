@@ -7,17 +7,17 @@ export const PEDALPARTS_POTS = ['pot16', 'potDip', 'potSolder'];
 export const HARDWARE_PRESETS = {
   potentiometer: {
     alpha: { label: 'Alpha RV16AF-41 · 16 mm', hole: 7.5, keepout: 19, body: [17, 23], bodyOffset: 2.8, knobs: [14, 19, 23], knob: 19 },
-    pot16: { label: 'PedalParts 16 mm ㄱ자 DIP', hole: 7, keepout: 19, body: [17, 24], bodyOffset: 3.5, knobs: [14, 19, 23], knob: 19,
+    pot16: { label: '16 mm ㄱ자 DIP', hole: 7, keepout: 19, body: [17, 24], bodyOffset: 3.5, knobs: [14, 19, 23], knob: 19,
       source: 'https://www.pedalparts.co.kr/goods/goods_view.php?goodsNo=186786549' },
-    pot9: { label: 'PedalParts 9 mm 미니 가변저항', hole: 7, keepout: 19, body: [9, 12], bodyOffset: 1.9, knobs: [14, 19, 23], knob: 19 },
-    potDip: { label: 'PedalParts 9 mm 미니 DIP', hole: 7, keepout: 7.4, body: [12.71, 14.21], bodyOffset: 0.75, knob: 7.35 },
-    potSolder: { label: 'PedalParts 16 mm 납땜형', hole: 7, keepout: 19, body: [17, 21], bodyOffset: 2, knobs: [14, 19, 23], knob: 19,
+    pot9: { label: '9 mm 미니 가변저항', hole: 7, keepout: 19, body: [9, 12], bodyOffset: 1.9, knobs: [14, 19, 23], knob: 19 },
+    potDip: { label: '9 mm 미니 DIP', hole: 7, keepout: 7.4, body: [12.71, 14.21], bodyOffset: 0.75, knob: 7.35 },
+    potSolder: { label: '16 mm 납땜형', hole: 7, keepout: 19, body: [17, 21], bodyOffset: 2, knobs: [14, 19, 23], knob: 19,
       source: 'https://www.pedalparts.co.kr/goods/goods_view.php?goodsNo=186785535' },
-    pushPull: { label: 'PedalParts 푸시풀 팟 · 측면도', hole: 8, keepout: 19.4, body: [51, 19], sideView: true, knob: 19.35 },
+    pushPull: { label: '푸시풀 팟 · 측면도', hole: 8, keepout: 19.4, body: [51, 19], sideView: true, knob: 19.35 },
   },
   rotary: {
-    rotary3: { label: 'PedalParts 3단 로터리', hole: 9, keepout: 19, body: [16.35, 16.35], knobs: [14, 19], knob: 19 },
-    rotary4: { label: 'PedalParts 4단 로터리', hole: 9, keepout: 19, body: [16.35, 16.35], knobs: [14, 19], knob: 19 },
+    rotary3: { label: '3단 로터리', hole: 9, keepout: 19, body: [16.35, 16.35], knobs: [14, 19], knob: 19 },
+    rotary4: { label: '4단 로터리', hole: 9, keepout: 19, body: [16.35, 16.35], knobs: [14, 19], knob: 19 },
   },
   toggle: {
     miniSingle: { label: '미니 싱글', hole: 5, keepout: 10.35, body: [5, 8] },
@@ -41,8 +41,8 @@ export const HARDWARE_PRESETS = {
   },
   dcJack: {
     dc022: { label: 'DC-022 · 기존 참고 모델', hole: 12, keepout: 19 },
-    dc201: { label: 'PedalParts DC201', hole: 12, keepout: 16.38, body: [18.89, 16.38], sideView: true },
-    miniDc: { label: 'PedalParts mini DC', hole: 8, keepout: 10.35, body: [17.35, 10.35], sideView: true },
+    dc201: { label: 'DC201', hole: 12, keepout: 16.38, body: [18.89, 16.38], sideView: true },
+    miniDc: { label: 'mini DC', hole: 8, keepout: 10.35, body: [17.35, 10.35], sideView: true },
     lumberg: { label: 'Lumberg DC', hole: 13, keepout: 16.35, body: [19.35, 16.35], sideView: true },
   },
 };
