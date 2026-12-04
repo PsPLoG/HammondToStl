@@ -2,13 +2,17 @@
 // Body measurements describe the drawing footprint. Side-view entries include
 // the length along the mounting axis and are not panel-face rectangles.
 export const PEDALPARTS_SOURCE = 'https://www.pedalparts.co.kr/data/PedalDrillingStudio/index.html';
+export const PEDALPARTS_POTS = ['pot16', 'potDip', 'potSolder'];
 
 export const HARDWARE_PRESETS = {
   potentiometer: {
     alpha: { label: 'Alpha RV16AF-41 · 16 mm', hole: 7.5, keepout: 19, body: [17, 23], bodyOffset: 2.8, knobs: [14, 19, 23], knob: 19 },
-    pot16: { label: 'PedalParts 16 mm 가변저항', hole: 7, keepout: 19, body: [17, 23], bodyOffset: 2.8, knobs: [14, 19, 23], knob: 19 },
+    pot16: { label: 'PedalParts 16 mm ㄱ자 DIP', hole: 7, keepout: 19, body: [17, 24], bodyOffset: 3.5, knobs: [14, 19, 23], knob: 19,
+      source: 'https://www.pedalparts.co.kr/goods/goods_view.php?goodsNo=186786549' },
     pot9: { label: 'PedalParts 9 mm 미니 가변저항', hole: 7, keepout: 19, body: [9, 12], bodyOffset: 1.9, knobs: [14, 19, 23], knob: 19 },
-    potDip: { label: 'PedalParts 미니딥 가변저항', hole: 7, keepout: 7.4, body: [12.71, 14.21], bodyOffset: 0.75, knob: 7.35 },
+    potDip: { label: 'PedalParts 9 mm 미니 DIP', hole: 7, keepout: 7.4, body: [12.71, 14.21], bodyOffset: 0.75, knob: 7.35 },
+    potSolder: { label: 'PedalParts 16 mm 납땜형', hole: 7, keepout: 19, body: [17, 21], bodyOffset: 2, knobs: [14, 19, 23], knob: 19,
+      source: 'https://www.pedalparts.co.kr/goods/goods_view.php?goodsNo=186785535' },
     pushPull: { label: 'PedalParts 푸시풀 팟 · 측면도', hole: 8, keepout: 19.4, body: [51, 19], sideView: true, knob: 19.35 },
   },
   rotary: {
@@ -82,6 +86,13 @@ export function panelBody(part) {
   const spec = hardwarePreset(part);
   if (!spec?.body || spec.sideView || (part.face !== 'top' && part.face !== 'lid')) return null;
   const [width, height] = spec.body;
-  const v = part.v + (spec.bodyOffset ?? 0);
-  return { left: part.u - width / 2, right: part.u + width / 2, top: v - height / 2, bottom: v + height / 2 };
+  const angle = (part.potAngle ?? 0) * Math.PI / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const halfWidth = (width * Math.abs(cos) + height * Math.abs(sin)) / 2;
+  const halfHeight = (width * Math.abs(sin) + height * Math.abs(cos)) / 2;
+  const offset = spec.bodyOffset ?? 0;
+  const u = part.u - offset * sin;
+  const v = part.v + offset * cos;
+  return { left: u - halfWidth, right: u + halfWidth, top: v - halfHeight, bottom: v + halfHeight };
 }

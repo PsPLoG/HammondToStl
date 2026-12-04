@@ -6,7 +6,10 @@ import { ENCLOSURES, DEFAULT_PARTS, DEFAULT_SETTINGS } from '../src/presets.js';
 import { partWorld, layoutIssues } from '../src/layout.js';
 import { JACK_VARIANTS, jackVariant, savedJackVariant, setJackVariant } from '../src/jackVariants.js';
 import { makePartReference } from '../src/partModels.js';
-import { CAD_CATALOG, loadCatalogCad, makeMountedCadPart, makeCadBoardPlacementCheck } from '../src/externalCad.js';
+import { CAD_CATALOG, loadCatalogCad, makeMountedCadPart } from '../src/externalCad.js';
+import { checkHardwareCollisions, makeHardwarePlacementCheck } from '../src/hardwareCollisions.js';
+import { applyKnobPreset } from '../src/knobPresets.js';
+import { panelBody, setHardwarePreset } from '../src/hardwarePresets.js';
 import hooyaCad from '../src/cad/hooyaPj609ba.json' with { type: 'json' };
 
 const preset = ENCLOSURES['1590B'];
@@ -282,14 +285,73 @@ test('automatic panel placement checks translated CAD against fixed PCB position
   group.add(housing);
   try {
     const asset = { id: 'local', group, axis: '+y', mountPoint: [0, 0, 0], outside: 0 };
-    const accepts = makeCadBoardPlacementCheck([part], [pcb], preset, DEFAULT_SETTINGS, { pot: asset });
+    const accepts = makeHardwarePlacementCheck([part], [pcb], preset, DEFAULT_SETTINGS, { pot: asset });
     assert.equal(accepts(part), false);
     assert.equal(accepts({ ...part, u: 12 }), true);
-    const acceptsLid = makeCadBoardPlacementCheck([part], [pcb], preset,
+    const acceptsLid = makeHardwarePlacementCheck([part], [pcb], preset,
       { ...DEFAULT_SETTINGS, mountingPanel: 'lid' }, { pot: asset });
     assert.equal(acceptsLid(part), true);
   } finally {
     housing.geometry.dispose();
     housing.material.dispose();
+  }
+});
+
+test('legacy four-knob grid reports both jacks and lower pots when their 3D bounds overlap', () => {
+  const { parts } = applyKnobPreset(4, DEFAULT_PARTS, DEFAULT_SETTINGS);
+  assert.deepEqual(layoutIssues(parts, DEFAULT_SETTINGS), []);
+  const issues = checkHardwareCollisions(parts, [], preset, DEFAULT_SETTINGS, {});
+  assert.deepEqual(new Set(issues.map(issue => issue.id)),
+    new Set(['audio-1', 'audio-2', 'preset-knob-3', 'preset-knob-4']));
+});
+
+test('PedalParts four-knob layouts use their own dimensions and avoid the fixed side hardware', () => {
+  const fits = makeHardwarePlacementCheck(DEFAULT_PARTS, [], preset, DEFAULT_SETTINGS, {});
+  const dip = applyKnobPreset(4, DEFAULT_PARTS, DEFAULT_SETTINGS, fits, 'potDip');
+  const solder = applyKnobPreset(4, DEFAULT_PARTS, DEFAULT_SETTINGS, fits, 'potSolder');
+  for (const [result, variant] of [[dip, 'potDip'], [solder, 'potSolder']]) {
+    assert.equal(result.error, undefined);
+    assert.ok(result.parts.filter(part => part.type === 'potentiometer')
+      .every(part => part.hardwareVariant === variant && part.hole === 7));
+    assert.deepEqual(checkHardwareCollisions(result.parts, [], preset, DEFAULT_SETTINGS, {}), []);
+  }
+  assert.notEqual(dip.pitch, solder.pitch);
+});
+
+test('reference potentiometer terminals turn around the shaft while the drill centre stays put', () => {
+  const part = setHardwarePreset({ id: 'mini', type: 'potentiometer', face: 'top', u: 7, v: 5 }, 'potDip');
+  const straight = makePartReference(part, preset, wall);
+  const reversed = makePartReference({ ...part, potAngle: 180 }, preset, wall);
+  try {
+    assert.deepEqual(straight.position.toArray(), reversed.position.toArray());
+    const original = new THREE.Box3().setFromObject(straight);
+    const turned = new THREE.Box3().setFromObject(reversed);
+    const outline = panelBody(part);
+    assert.ok(original.max.z <= outline.bottom + 1e-5);
+    assert.deepEqual(straight.children.filter(node => node.name === 'pcb-pin').map(node => [
+      node.position.x, node.position.z,
+    ]), [[-2.5, 7], [0, 7], [2.5, 7]]);
+    assert.ok(Math.abs(original.max.z + turned.min.z - 2 * part.v) < 1e-5);
+    assert.ok(Math.abs(original.min.z + turned.max.z - 2 * part.v) < 1e-5);
+  } finally {
+    for (const model of [straight, reversed]) model.traverse(node => {
+      if (node.isMesh) { node.geometry.dispose(); node.material.dispose(); }
+    });
+  }
+});
+
+test('16 mm right-angle DIP models PCB pins and solder type models three solder lugs', () => {
+  const part = { id: 'pot', type: 'potentiometer', face: 'top', u: 0, v: 0 };
+  const dip = makePartReference(setHardwarePreset(part, 'pot16'), preset, wall);
+  const solder = makePartReference(setHardwarePreset(part, 'potSolder'), preset, wall);
+  try {
+    assert.deepEqual(dip.children.filter(node => node.name === 'pcb-pin').map(node => [
+      node.position.x, node.position.z,
+    ]), [[-5, 15], [0, 15], [5, 15]]);
+    assert.equal(solder.children.filter(node => node.name === 'solder-lug').length, 3);
+  } finally {
+    for (const model of [dip, solder]) model.traverse(node => {
+      if (node.isMesh) { node.geometry.dispose(); node.material.dispose(); }
+    });
   }
 });

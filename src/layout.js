@@ -193,7 +193,7 @@ export function distribute(parts, face, axis, settings, checkPosition = () => tr
     if (!changed.has(part.id)) continue;
     const error = issueForPart(part, arranged, settings);
     if (error) return { parts, error };
-    if (!checkPosition(part)) return { parts, error: '균등 배치 시 부품 CAD 외형이 PCB와 겹칩니다.' };
+    if (!checkPosition(part)) return { parts, error: '균등 배치 시 다른 부품 또는 PCB와 3D 외형이 겹칩니다.' };
   }
   return { parts: arranged, gap: round1(gap) };
 }

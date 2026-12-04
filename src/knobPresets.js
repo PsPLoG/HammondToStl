@@ -1,6 +1,6 @@
 import { COMPONENTS } from './presets.js';
 import { faceSize, issueForPart, round1 } from './layout.js';
-import { clearanceDiameter } from './hardwarePresets.js';
+import { clearanceDiameter, PEDALPARTS_POTS, setHardwarePreset } from './hardwarePresets.js';
 
 // Rows are centred on the case. Equal-width rows share the same columns.
 const ROW_PATTERNS = {
@@ -21,7 +21,7 @@ function orderedDistances(preferred, min, max, step = 1) {
   return [...values].sort((a, b) => Math.abs(a - preferred) - Math.abs(b - preferred));
 }
 
-export function applyKnobPreset(count, parts, settings, checkPosition = () => true) {
+export function applyKnobPreset(count, parts, settings, checkPosition = () => true, variant) {
   if (!Number.isInteger(count) || count < 1 || count > 6) {
     return { parts, error: '노브 개수는 1~6개입니다.' };
   }
@@ -29,6 +29,9 @@ export function applyKnobPreset(count, parts, settings, checkPosition = () => tr
   const usedIds = new Set(other.map(p=>p.id));
   const pot = COMPONENTS.potentiometer;
   const existing = parts.filter(p => p.type === 'potentiometer' && p.face === 'top');
+  const chosen = PEDALPARTS_POTS.includes(variant) ? variant : undefined;
+  const common = existing[0]?.hardwareVariant;
+  const fill = PEDALPARTS_POTS.includes(common) && existing.every(part => part.hardwareVariant === common) ? common : undefined;
   const getId = index => {
     const prior = existing[index]?.id;
     if (prior && !usedIds.has(prior)) { usedIds.add(prior); return prior; }
@@ -37,23 +40,39 @@ export function applyKnobPreset(count, parts, settings, checkPosition = () => tr
     usedIds.add(id);
     return id;
   };
-  const pots = Array.from({ length: count }, (_, index) => ({
-    type: 'potentiometer', face: 'top', hole: pot.hole, keepout: pot.keepout,
-    ...existing[index], id: getId(index),
-  }));
+  const pots = Array.from({ length: count }, (_, index) => {
+    const part = {
+      type: 'potentiometer', face: 'top', hole: pot.hole, keepout: pot.keepout,
+      ...existing[index], id: getId(index),
+    };
+    const target = chosen ?? (existing[index] ? undefined : fill);
+    return target && target !== part.hardwareVariant
+      ? setHardwarePreset({ ...part, potAngle: undefined }, target)
+      : part;
+  });
   const { width, height } = faceSize(settings.enclosure, 'top');
   const diameter = Math.max(...pots.map(clearanceDiameter));
   const minPitch = Math.ceil((diameter + settings.partGap) * 10) / 10;
   const minTop = settings.edgeClearance + diameter / 2;
+  const compact = pots.every(part => part.hardwareVariant === 'potDip');
+  const canRotate = count === 4 && pots.some(part => part.potAngle === undefined);
+  const fixedFits = new Map();
+  const fitsFixedParts = part => {
+    const key = [part.id, part.u, part.v, part.potAngle].join('/');
+    if (!fixedFits.has(key)) {
+      fixedFits.set(key, !issueForPart(part, other, settings) && checkPosition(part));
+    }
+    return fixedFits.get(key);
+  };
 
   for (const rows of ROW_PATTERNS[count]) {
     const columns = Math.max(...rows);
     const triangle = count === 3 && rows.length === 2;
     const referenceBoard = settings.enclosure === '1590B' && count === 4 && rows.length === 2;
     const referenceTriangle = settings.enclosure === '1590B' && triangle;
-    const firstRow = referenceBoard ? 22.3 : referenceTriangle ? 17 : 22;
-    const pitchU = referenceBoard || referenceTriangle ? 34 : 20;
-    const pitchV = referenceBoard ? 27 : referenceTriangle ? 19 : 23;
+    const firstRow = compact ? 17 : referenceBoard ? 22.3 : referenceTriangle ? 17 : 22;
+    const pitchU = compact ? 17 : referenceBoard || referenceTriangle ? 34 : 20;
+    const pitchV = compact ? 17 : referenceBoard ? 27 : referenceTriangle ? 19 : 23;
     const maxPitch = Math.floor((width - 2 * minTop) / (columns - 1) * 10) / 10;
     const pitches = columns === 1 ? [0] : orderedDistances(pitchU, minPitch, maxPitch);
     const maxRowPitch = Math.floor((height - 2 * minTop) / (rows.length - 1) * 10) / 10;
@@ -61,6 +80,9 @@ export function applyKnobPreset(count, parts, settings, checkPosition = () => tr
     const candidates = pitches.flatMap(u => rowPitches.map(v => ({ u, v,
       score: Math.abs(u - (columns === 1 ? 0 : pitchU)) + Math.abs(v - (rows.length === 1 ? 0 : pitchV)),
     }))).sort((a, b) => a.score - b.score);
+    const anglePlans = canRotate && referenceBoard
+      ? [[0, 0, 0, 0], [0, 0, 180, 180], [0, 0, 270, 90], [180, 180, 180, 180]]
+      : [[0, 0, 0, 0]];
 
     let best;
     for (const { u: pitch, v: rowPitch, score } of candidates) {
@@ -72,18 +94,18 @@ export function applyKnobPreset(count, parts, settings, checkPosition = () => tr
         let index = 0;
         const positioned = rows.flatMap((length, row) => Array.from({ length }, (_, column) => {
           const offset = column - (length - 1) / 2;
-          return {
-            ...pots[index++],
-            u: Math.sign(offset) * round1(Math.abs(offset) * pitch),
-            v: round1(top - height / 2 + row * rowPitch),
-          };
+          return { ...pots[index++], u: Math.sign(offset) * round1(Math.abs(offset) * pitch),
+            v: round1(top - height / 2 + row * rowPitch) };
         }));
-        const candidate = [...other, ...positioned];
-        if (positioned.every(part => checkPosition(part) && !issueForPart(part, candidate, settings))) {
-          best = { parts: candidate, count, rows, layout: rows.join('·'),
+        for (const angles of anglePlans) {
+          const arranged = positioned.map((part, i) =>
+            part.potAngle === undefined && angles[i] ? { ...part, potAngle: angles[i] } : part);
+          if (!arranged.every(fitsFixedParts) || arranged.some(part => issueForPart(part, arranged, settings))) continue;
+          best = { parts: [...other, ...arranged], count, rows, layout: rows.join('·'),
             firstRow: round1(top), pitch: round1(pitch), rowPitch: round1(rowPitch), score: candidateScore };
           break;
         }
+        if (best?.score === candidateScore) break;
       }
     }
     if (best) return best;

@@ -449,6 +449,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .top-menu-panel .setting-pair { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 7px; }
 .top-menu-panel .setting-pair .number-field { min-width: 0; }
 .top-menu-panel .knob-presets { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
+#menu-presets > .number-field { margin-bottom: 10px; }
 .app-layout { grid-template-columns: minmax(0, 1fr) 295px; position: relative; z-index: 0; }
 @media (max-width: 1370px) {
   .app-layout { grid-template-columns: minmax(0,1fr) 270px; }

@@ -11,18 +11,19 @@ import {
 import { COMPONENTS, DEFAULT_PARTS, DEFAULT_SETTINGS, ENCLOSURES, FACES, getPreset, newPartDefaults } from './presets.js';
 import {
   mm, round1, clamp, faceSize, safePosition, moveWithSnap, layoutIssues,
-  issueForPart, edgeDistances, nearestNeighbor, distribute, findOpenSpot, overlappingHoles, partMount, partWorld, assemblyIssues,
+  edgeDistances, nearestNeighbor, distribute, findOpenSpot, overlappingHoles, partMount, partWorld, assemblyIssues,
 } from './layout.js';
 import { buildShell, buildLid, buildArtwork, modelToSTL, export3MF, downloadBlob, FASTENER_SPEC, makeCornerWebGeometry } from './geometry.js';
 import { getFastenerLayout, getCornerWebs, interiorCompliance } from './fasteners.js';
 import { makePCB, sanitizePCB, movePCB, checkPCBLayout } from './pcb.js';
 import { applyKnobPreset } from './knobPresets.js';
 import {
-  DEFAULT_HARDWARE, HARDWARE_PRESETS, PEDALPARTS_SOURCE, clearanceDiameter,
+  DEFAULT_HARDWARE, HARDWARE_PRESETS, PEDALPARTS_POTS, PEDALPARTS_SOURCE, clearanceDiameter,
   hardwarePreset, knobDiameter, panelBody, setHardwarePreset, setKnobDiameter,
 } from './hardwarePresets.js';
-import { hasPartReference, makePartReference, partBoardCollisions } from './partModels.js';
-import { CAD_CATALOG, loadCatalogCad, loadLocalCad, makeMountedCadPart, checkImportedCadBoards, makeCadBoardPlacementCheck } from './externalCad.js';
+import { hasPartReference, makePartReference } from './partModels.js';
+import { CAD_CATALOG, loadCatalogCad, loadLocalCad, makeMountedCadPart } from './externalCad.js';
+import { checkHardwareCollisions, makeHardwarePlacementCheck } from './hardwareCollisions.js';
 import { JACK_VARIANTS, jackVariant, savedJackVariant, setJackVariant } from './jackVariants.js';
 import { previewCameraPose } from './previewTransforms.js';
 import { ARTWORK_NOZZLES, artworkHeight, artworkSourcePaths, fitArtwork, readArtwork, sanitizeArtwork } from './artwork.js';
@@ -77,7 +78,8 @@ function sanitizeProject(json) {
       ? 0 : clamp(Number(x.hole) || dimensions.hole, 1, 32);
     const keepout = clamp(Number(x.keepout) || dimensions.keepout, hole, 45);
     const knobDiameter = spec?.knobs?.includes(x.knobDiameter) ? x.knobDiameter : undefined;
-    return { id, type: x.type, hardwareVariant, knobDiameter, jackType, jackRole, face: x.face,
+    const potAngle = x.type === 'potentiometer' && [0, 90, 180, 270].includes(x.potAngle) ? x.potAngle : undefined;
+    return { id, type: x.type, hardwareVariant, knobDiameter, potAngle, jackType, jackRole, face: x.face,
       u: round1(Number(x.u) || 0), v: round1(Number(x.v) || 0), hole, keepout };
   });
   const boardPreset = getPreset(s.enclosure);
@@ -587,15 +589,16 @@ function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, on
 
 function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets, selectedBoardId, onSelectBoard, onAddBoard, onRemoveBoard, onPreset }) {
   const [open, setOpen] = useState(null);
+  const [knobVariant, setKnobVariant] = useState('');
   const menuRef = useRef(null);
   const preset = getPreset(settings.enclosure);
   const mounts = getFastenerLayout(preset, settings);
   const specFit = interiorCompliance(preset, settings);
   const knobPlans = useMemo(() => {
     if (open !== 'presets') return [];
-    const fitsPCB = makeCadBoardPlacementCheck(parts, boards, preset, settings, cadAssets);
-    return Array.from({ length: 6 }, (_, i) => applyKnobPreset(i + 1, parts, settings, fitsPCB));
-  }, [open, parts, boards, preset, settings, cadAssets]);
+    const fitsHardware = makeHardwarePlacementCheck(parts, boards, preset, settings, cadAssets);
+    return Array.from({ length: 6 }, (_, i) => applyKnobPreset(i + 1, parts, settings, fitsHardware, knobVariant));
+  }, [open, parts, boards, preset, settings, cadAssets, knobVariant]);
   useEffect(() => {
     const closeOutside = event => {
       if (menuRef.current && !menuRef.current.contains(event.target)) setOpen(null);
@@ -710,6 +713,12 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
         {open === 'presets' && <div className="top-menu-panel" id="menu-presets" role="region" aria-label="노브 프리셋">
 <div className="aside-head"><span className="section-eyebrow">04 / PRESETS</span><h2>노브 프리셋</h2>
         <p>선택한 판의 노브를 중앙선에 맞춰 배치합니다. 나머지 부품은 기존 위치를 유지합니다.</p></div>
+      <label className="number-field"><span>포텐셔미터 타입</span>
+        <select className="cad-select" value={knobVariant} onChange={event => setKnobVariant(event.target.value)}>
+          <option value="">기존 부품 타입 유지</option>
+          {PEDALPARTS_POTS.map(key => <option key={key} value={key}>{HARDWARE_PRESETS.potentiometer[key].label}</option>)}
+        </select>
+      </label>
       <div className="knob-presets">
         {knobPlans.map((result, index) => {
           const count = index + 1;
@@ -753,11 +762,12 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
   </nav>;
 }
 
-function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete, issueCount, cadAssets, onCatalogCad, onLocalCad, onRemoveCad, onAdjustCad, cadLoading, cadErrors }) {
+function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete, issues, cadAssets, onCatalogCad, onLocalCad, onRemoveCad, onAdjustCad, cadLoading, cadErrors }) {
   const selectedPreset = getPreset(settings.enclosure);
   const d = selected ? faceScreenClearances(selected, faceSize(settings.enclosure, selected.face)) : null;
   const next = selected ? nearestNeighbor(selected, parts) : null;
-  const issue = selected ? issueForPart(selected, parts, settings) : null;
+  const selectedIssues = issues.filter(issue => issue.id === selected?.id);
+  const issueCount = issues.length;
   const spec = selected && hardwarePreset(selected);
   const body = selected?.type === 'audioJack' ? jackVariant(selected).body : spec?.body;
   return <aside className="inspector">
@@ -796,7 +806,14 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
             {spec.knobs.map(diameter => <option key={diameter} value={diameter}>Ø {diameter} mm</option>)}
           </select>
         </label>}
-        <a href={PEDALPARTS_SOURCE} target="_blank" rel="noopener noreferrer" className="micro-help">PedalParts 치수 출처 ↗</a>
+        {selected.type === 'potentiometer' && spec.body && !spec.sideView && <label className="number-field">
+          <span>단자 방향</span>
+          <select className="cad-select" value={selected.potAngle ?? 0}
+            onChange={event => onUpdate(selected.id, { potAngle: Number(event.target.value) })}>
+            {[0, 90, 180, 270].map(angle => <option key={angle} value={angle}>{angle}°</option>)}
+          </select>
+        </label>}
+        <a href={spec.source ?? PEDALPARTS_SOURCE} target="_blank" rel="noopener noreferrer" className="micro-help">PedalParts 부품 자료 ↗</a>
       </div>}
       {body && <p className="micro-help">{(spec?.sideView || selected.type === 'audioJack') ? '측면 도면' : '내부 몸체'} {body.join(' × ')} mm</p>}
       <div className="inspector-section"><h4><CircleDot size={15} /> 가공 지름</h4><div className="two-fields">
@@ -816,6 +833,8 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
           (selected.hardwareVariant === 'dc201'
             ? <p className="micro-help">PedalParts 도면 기준 흰색 DC201 참고 모델입니다.</p>
             : <p className="micro-help">기본 모델은 흰색 DC-022 2.1 mm 참고 모델입니다. <a href="https://www.taydaelectronics.com/datasheets/A-2237.pdf" target="_blank" rel="noopener noreferrer">치수 도면</a></p>)}
+        {!cadAssets[selected.id] && selected.type === 'potentiometer' && hasPartReference(selected) &&
+          <p className="micro-help">부품과 단자 외형을 재현한 참고 모델입니다. PCB 체결 치수는 실부품과 확인하세요.</p>}
         {!cadAssets[selected.id] && !hasPartReference(selected) && <p className="micro-help">3D CAD 미연결: 부품 모형을 표시하지 않습니다. (홀은 그대로 표시)</p>}
         <select className="cad-select" value={cadAssets[selected.id]?.id || ''} disabled={!!cadLoading[selected.id]} onChange={event => event.target.value ? onCatalogCad(selected, event.target.value) : onRemoveCad(selected.id)}>
           <option value="">{hasPartReference(selected) ? '기본 참고 모델' : 'CAD 없음 — 3D 모형 숨김'}</option>
@@ -834,7 +853,9 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
         <div className="distance-legend">모든 수치는 부품 <b>간섭 영역의 끝</b> 기준 (mm)</div>
         {next && <div className="neighbor-stat"><span>가장 가까운 부품</span><strong className={next.gap < settings.partGap ? 'danger' : ''}>{next.gap.toFixed(1)} mm</strong></div>}
       </div>
-      {issue ? <div className="inspector-alert"><AlertTriangle size={15} /><span>{issue}</span></div> : <div className="inspector-ok"><CircleCheck size={15} /><span>현재 부품의 기본 간격 조건 통과</span></div>}
+      {selectedIssues.length ? selectedIssues.map(({ error }, index) =>
+        <div key={index} className="inspector-alert"><AlertTriangle size={15} /><span>{error}</span></div>) :
+        <div className="inspector-ok"><CircleCheck size={15} /><span>현재 부품의 기본 간격 조건 통과</span></div>}
       <div className="inspect-actions"><button onClick={() => onDuplicate(selected.id)}><Copy size={15} /> 복제</button><button className="delete" onClick={() => onDelete(selected.id)}><Trash2 size={15} /> 삭제</button></div>
     </div>}
     <div className="inspector-bottom"><div className="inspector-bottom-top"><span>LAYOUT CHECK</span><strong>{issueCount === 0 ? 'PASS' : `${issueCount} ISSUES`}</strong></div><p>{issueCount ? '충돌 또는 벽 간격 부족이 있습니다. 수정하면 STL을 내보낼 수 있습니다.' : '설계된 부품 간 기본 간격이 확인되었습니다.'}</p></div>
@@ -892,11 +913,9 @@ export default function App() {
   const artworkFillsWidth = artwork && preset.w - 2 - artwork.width < 1e-6;
   const artworkFillsHeight = artwork && preset.l - 2 - artworkHeight(artwork) < 1e-6;
   const pcbIssues = useMemo(() => checkPCBLayout(boards, preset, settings, getFastenerLayout(preset, settings)), [boards, preset, settings]);
-  const referenceCollisions = useMemo(() => [
-    ...partBoardCollisions(parts.filter(part => !cadAssets[part.id]), boards, preset, settings),
-    ...checkImportedCadBoards(parts, boards, preset, settings, cadAssets),
-  ], [parts, boards, preset, settings.wall, settings.lidThickness, settings.mountingPanel, cadAssets]);
-  const issues = useMemo(() => [...layoutIssues(parts, settings), ...assemblyIssues(settings), ...pcbIssues, ...referenceCollisions], [parts, settings, pcbIssues, referenceCollisions]);
+  const hardwareIssues = useMemo(() => checkHardwareCollisions(parts, boards, preset, settings, cadAssets),
+    [parts, boards, preset, settings.wall, settings.lidThickness, settings.mountingPanel, cadAssets]);
+  const issues = useMemo(() => [...layoutIssues(parts, settings), ...assemblyIssues(settings), ...pcbIssues, ...hardwareIssues], [parts, settings, pcbIssues, hardwareIssues]);
   const overlaps = useMemo(() => overlappingHoles(parts), [parts]);
   const invalidParts = useMemo(() => new Set(issues.map(issue => issue.id)), [issues]);
   const selected = parts.find(p => p.id === selectedId) ?? null;
@@ -1075,8 +1094,11 @@ export default function App() {
     notify('PCB를 삭제했습니다.');
   };
   const setKnobPreset = result => {
-    const nextIds = new Set(result.parts.map(part => part.id));
-    for (const part of parts) if (!nextIds.has(part.id)) onRemoveCad(part.id);
+    const nextParts = new Map(result.parts.map(part => [part.id, part]));
+    for (const part of parts) {
+      const next = nextParts.get(part.id);
+      if (!next || next.hardwareVariant !== part.hardwareVariant) onRemoveCad(part.id);
+    }
     setParts(result.parts);
     setSelectedId(result.parts.find(p => p.type === 'potentiometer' && p.face === 'top')?.id ?? null);
     setSelectedBoardId(null);
@@ -1108,8 +1130,8 @@ export default function App() {
     notify('부품을 복제했습니다.');
   };
   const autoSpace = (axis) => {
-    const fitsPCB = makeCadBoardPlacementCheck(parts, boards, preset, settings, cadAssets);
-    const result = distribute(parts, activeFace, axis, settings, fitsPCB);
+    const fitsHardware = makeHardwarePlacementCheck(parts, boards, preset, settings, cadAssets);
+    const result = distribute(parts, activeFace, axis, settings, fitsHardware);
     if (result.error) { notify(result.error, 'error'); return; }
     setParts(result.parts);
     notify(`${faceLabel(activeFace, settings)} · ${axis === 'u' ? '가로' : '세로'} 균등 간격 ${mm(result.gap)}`);
@@ -1314,7 +1336,7 @@ export default function App() {
         {notification && <div className={`toast ${notification.tone}`} role="status"><span>{notification.tone === 'error' ? <AlertTriangle size={17}/> : <CircleCheck size={17}/>}</span>{notification.text}<button onClick={() => setNotification(null)} aria-label="알림 닫기"><X size={15}/></button></div>}
       </main>
       {selectedBoard ? <PCBInspector board={selectedBoard} boards={boards} settings={settings} preset={preset} onUpdate={updateBoard} onDelete={removeBoard} issueCount={issues.length} /> :
-        <Inspector selected={selected} parts={parts} settings={settings} onUpdate={updatePart} onDuplicate={duplicatePart} onDelete={deletePart} issueCount={issues.length}  cadAssets={cadAssets} onCatalogCad={onCatalogCad} onLocalCad={onLocalCad} onRemoveCad={onRemoveCad} onAdjustCad={onAdjustCad} cadLoading={cadLoading} cadErrors={cadErrors} />}
+        <Inspector selected={selected} parts={parts} settings={settings} onUpdate={updatePart} onDuplicate={duplicatePart} onDelete={deletePart} issues={issues} cadAssets={cadAssets} onCatalogCad={onCatalogCad} onLocalCad={onLocalCad} onRemoveCad={onRemoveCad} onAdjustCad={onAdjustCad} cadLoading={cadLoading} cadErrors={cadErrors} />}
     </div>
     <footer className="footer"><span>© PEDALFORM · 3D PRINTABLE ENCLOSURE DESIGN</span><span>LOCAL-FIRST <b>·</b> MILLIMETERS <b>·</b> BROWSER-BASED</span><span>V 0.4.5 / JACK CAD + POT ROTATION</span></footer>
   </div>;

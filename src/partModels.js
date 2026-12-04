@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { partMount, partWorld } from './layout.js';
+import { partWorld } from './layout.js';
+import { hardwarePreset, knobDiameter, PEDALPARTS_POTS } from './hardwarePresets.js';
 import ledCad from './cad/kicadLed5mm.json' with { type: 'json' };
 
 // The LED is triangulated from KiCad's LED_D5.0mm.wrl (CC-BY-SA 4.0).
@@ -169,6 +170,67 @@ function makeBoxJack(wall, pedalParts) {
   return root;
 }
 
+function makePedalPartsPot(part, wall) {
+  const root = new THREE.Group();
+  const mini = part.hardwareVariant === 'potDip';
+  const pinThroughBoard = part.hardwareVariant !== 'potSolder';
+  const spec = hardwarePreset(part);
+  const [, length] = spec.body;
+  const terminalEnd = length / 2 + spec.bodyOffset;
+  const metal = new THREE.MeshStandardMaterial({ color: '#bfc5c6', metalness: 0.65, roughness: 0.3 });
+  const pins = new THREE.MeshStandardMaterial({ color: '#cebc8b', metalness: 0.55, roughness: 0.37 });
+  const base = new THREE.MeshStandardMaterial({ color: mini ? '#242629' : '#a95e26', roughness: 0.62 });
+  const grip = new THREE.MeshStandardMaterial({ color: '#33383b', roughness: 0.55 });
+  const addCylinder = (radius, height, y, material) => {
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, height, 48), material);
+    mesh.position.y = y;
+    root.add(mesh);
+  };
+  const bodyDepth = mini ? 5.7 : 9.1;
+  addCylinder(mini ? 5.45 : 8.5, bodyDepth, -wall - bodyDepth / 2, mini ? base : metal);
+  addCylinder(mini ? 4.8 : 8.1, 1, -wall - bodyDepth - 0.5, base);
+  addCylinder(3.45, wall + 1.1, (1.1 - wall) / 2, metal);
+  if (!mini) root.add(panelRing(4.9, 3.46, 0.4, 1.7, metal, 6));
+  const knobHeight = mini ? 2.1 : 11;
+  addCylinder(knobDiameter(part) / 2, knobHeight, 1.1 + knobHeight / 2, grip);
+  const pointer = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.14, mini ? 3.9 : knobDiameter(part) * 0.35), metal);
+  pointer.position.set(0, 1.15 + knobHeight, mini ? 0 : knobDiameter(part) * 0.27);
+  root.add(pointer);
+  const tabStart = mini ? 4 : 6;
+  const tabEnd = mini ? 7 : pinThroughBoard ? 9 : 8.5;
+  const tab = new THREE.Mesh(new THREE.BoxGeometry(mini ? 7 : 13, 1.25, tabEnd - tabStart), base);
+  tab.position.set(0, -wall - bodyDepth + 1, (tabStart + tabEnd) / 2);
+  root.add(tab);
+  for (const x of mini ? [-2.5, 0, 2.5] : [-5, 0, 5]) {
+    if (pinThroughBoard) {
+      const pinOffset = mini ? 7 : 15;
+      const pin = new THREE.Mesh(new THREE.BoxGeometry(0.65, 4.1, 0.7), pins);
+      pin.name = 'pcb-pin';
+      pin.position.set(x, -wall - bodyDepth - 1.5, pinOffset);
+      root.add(pin);
+      if (!mini) {
+        const bend = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.65, pinOffset - tabEnd + 0.35), pins);
+        bend.position.set(x, -wall - bodyDepth + 0.6, (pinOffset + tabEnd) / 2);
+        root.add(bend);
+      }
+    } else {
+      const lug = solderLug(2.6, 5, pins);
+      lug.name = 'solder-lug';
+      lug.rotation.x = -Math.PI / 2;
+      lug.position.set(x, -wall - bodyDepth + 1, terminalEnd - 5);
+      root.add(lug);
+    }
+  }
+  if (mini) {
+    for (const x of [-5.5, 5.5]) {
+      const support = new THREE.Mesh(new THREE.BoxGeometry(1.1, 4.2, 1.1), metal);
+      support.position.set(x, -wall - bodyDepth - 0.8, 0);
+      root.add(support);
+    }
+  }
+  return root;
+}
+
 function referenceModel(part) {
   if (part.type === 'led' && (!part.hardwareVariant || part.hardwareVariant === 'led5')) return 'KiCad LED';
   if (part.type === 'dcJack') {
@@ -179,6 +241,7 @@ function referenceModel(part) {
     if (part.jackType === 'pedalparts-audio') return 'PedalParts I/O';
     if (part.jackType === 'box') return 'PJ-612A';
   }
+  if (part.type === 'potentiometer' && PEDALPARTS_POTS.includes(part.hardwareVariant)) return 'PedalParts POT';
   return null;
 }
 
@@ -195,39 +258,13 @@ export function makePartReference(part, preset, wall) {
     case 'DC201': root = makeDc201(wall); break;
     case 'PJ-612A': root = makeBoxJack(wall, false); break;
     case 'PedalParts I/O': root = makeBoxJack(wall, true); break;
+    case 'PedalParts POT': root = makePedalPartsPot(part, wall); break;
     default: return null;
   }
   const transform = partWorld(part, preset, wall, wall / 2);
   root.position.set(...transform.position);
   root.rotation.set(...transform.rotation);
   if (model === 'PedalParts I/O' && part.jackRole === 'out') root.rotateY(Math.PI);
+  if (model === 'PedalParts POT' && part.potAngle) root.rotateY(-THREE.MathUtils.degToRad(part.potAngle));
   return root;
-}
-
-export function partBoardCollisions(parts, boards, preset, settings) {
-  const hits = [];
-  for (const source of parts) {
-    const { part, thickness } = partMount(source, settings);
-    const object = makePartReference(part, preset, thickness);
-    if (!object) continue;
-    object.updateMatrixWorld(true);
-    const bounds = new THREE.Box3().setFromObject(object);
-    for (const pcb of boards) {
-      const boardBounds = new THREE.Box3().setFromCenterAndSize(
-        new THREE.Vector3(pcb.x, pcb.bottomY + pcb.thickness / 2, pcb.z),
-        new THREE.Vector3(pcb.width, pcb.thickness, pcb.length),
-      );
-      if (bounds.intersectsBox(boardBounds)) {
-        const model = referenceModel(part);
-        hits.push({ id: part.id, error: `${part.id} / ${pcb.name} · ${model} 외형과 PCB 간섭 가능성` });
-      }
-    }
-    object.traverse(node => {
-      if (node.isMesh) {
-        node.geometry.dispose();
-        node.material.dispose();
-      }
-    });
-  }
-  return hits;
 }
