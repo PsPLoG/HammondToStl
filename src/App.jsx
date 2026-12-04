@@ -22,7 +22,7 @@ import {
   hardwarePreset, knobDiameter, panelBody, setHardwarePreset, setKnobDiameter,
 } from './hardwarePresets.js';
 import { hasPartReference, makePartReference, partBoardCollisions } from './partModels.js';
-import { CAD_CATALOG, loadCatalogCad, loadLocalCad, makeMountedCadPart, checkImportedCadBoards } from './externalCad.js';
+import { CAD_CATALOG, loadCatalogCad, loadLocalCad, makeMountedCadPart, checkImportedCadBoards, makeCadBoardPlacementCheck } from './externalCad.js';
 import { JACK_VARIANTS, jackVariant, savedJackVariant, setJackVariant } from './jackVariants.js';
 import { previewCameraPose } from './previewTransforms.js';
 import { ARTWORK_NOZZLES, artworkHeight, artworkSourcePaths, fitArtwork, readArtwork, sanitizeArtwork } from './artwork.js';
@@ -583,15 +583,17 @@ function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, on
   </div>;
 }
 
-function TopMenu({ settings, setSettings, face, parts, onAdd, boards, selectedBoardId, onSelectBoard, onAddBoard, onRemoveBoard, onPreset }) {
+function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets, selectedBoardId, onSelectBoard, onAddBoard, onRemoveBoard, onPreset }) {
   const [open, setOpen] = useState(null);
   const menuRef = useRef(null);
   const preset = getPreset(settings.enclosure);
   const mounts = getFastenerLayout(preset, settings);
   const specFit = interiorCompliance(preset, settings);
-  const knobPlans = useMemo(() => open === 'presets'
-    ? Array.from({ length: 6 }, (_, i) => applyKnobPreset(i + 1, parts, settings))
-    : [], [open, parts, settings]);
+  const knobPlans = useMemo(() => {
+    if (open !== 'presets') return [];
+    const fitsPCB = makeCadBoardPlacementCheck(parts, boards, preset, settings, cadAssets);
+    return Array.from({ length: 6 }, (_, i) => applyKnobPreset(i + 1, parts, settings, fitsPCB));
+  }, [open, parts, boards, preset, settings, cadAssets]);
   useEffect(() => {
     const closeOutside = event => {
       if (menuRef.current && !menuRef.current.contains(event.target)) setOpen(null);
@@ -701,12 +703,12 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, selectedBo
         </button>
         {open === 'presets' && <div className="top-menu-panel" id="menu-presets" role="region" aria-label="노브 프리셋">
 <div className="aside-head"><span className="section-eyebrow">04 / PRESETS</span><h2>노브 프리셋</h2>
-        <p>상판 노브를 중앙선에 맞춰 배치합니다. LED·잭·풋스위치 위치는 유지됩니다.</p></div>
+        <p>선택한 판의 노브를 중앙선에 맞춰 배치합니다. 나머지 부품은 기존 위치를 유지합니다.</p></div>
       <div className="knob-presets">
         {knobPlans.map((result, index) => {
           const count = index + 1;
           return <button key={count} type="button" disabled={!!result.error} onClick={() => presetAndClose(result)}
-            title={result.error ?? `위에서부터 ${result.rows.join(', ')}개`}>
+            title={result.error ?? `위에서부터 ${result.rows.join(', ')}개 · 첫 줄 ${mm(result.firstRow)} · 가로 ${result.pitch ? mm(result.pitch) : '한 열'} · 세로 ${result.rowPitch ? mm(result.rowPitch) : '한 줄'}`}>
             <span className="knob-pattern" aria-hidden="true">
               {result.rows?.map((length, row) => <span key={row}>
                 {Array.from({ length }, (_, column) => <i key={column} />)}
@@ -1076,6 +1078,7 @@ export default function App() {
     const meta = COMPONENTS[type];
     const spec = type === 'audioJack' ? JACK_VARIANTS.box : null;
     const newPart = findOpenSpot({ id: idGen(), type, ...(spec ? { jackType: spec.id } : {}), face: activeFace, u: 0, v: 0, hole: spec?.hole ?? meta.hole, keepout: spec?.keepout ?? meta.keepout }, parts, settings);
+    if (!newPart) { notify('이 면에 부품을 추가할 여유 공간이 없습니다.', 'error'); return; }
     setParts(list => [...list, newPart]);
     selectPart(newPart.id);
     notify(`${meta.label} 추가됨 · ${faceLabel(activeFace, settings)}`);
@@ -1090,12 +1093,14 @@ export default function App() {
     const original = parts.find(p => p.id === id);
     if (!original) return;
     const dup = findOpenSpot({ ...original, id: idGen(), u: original.u + clearanceDiameter(original), v: original.v + 10 }, parts, settings);
+    if (!dup) { notify('이 면에 부품을 복제할 여유 공간이 없습니다.', 'error'); return; }
     setParts(list => [...list, dup]);
     selectPart(dup.id);
     notify('부품을 복제했습니다.');
   };
   const autoSpace = (axis) => {
-    const result = distribute(parts, activeFace, axis, settings);
+    const fitsPCB = makeCadBoardPlacementCheck(parts, boards, preset, settings, cadAssets);
+    const result = distribute(parts, activeFace, axis, settings, fitsPCB);
     if (result.error) { notify(result.error, 'error'); return; }
     setParts(result.parts);
     notify(`${faceLabel(activeFace, settings)} · ${axis === 'u' ? '가로' : '세로'} 균등 간격 ${mm(result.gap)}`);
@@ -1224,7 +1229,7 @@ export default function App() {
       </div>
       </div>
       <TopMenu settings={settings} setSettings={setSettings} face={activeFace} parts={parts} onAdd={addPart}
-        boards={boards} selectedBoardId={selectedBoardId} onSelectBoard={selectBoard}
+        boards={boards} cadAssets={cadAssets} selectedBoardId={selectedBoardId} onSelectBoard={selectBoard}
         onAddBoard={addBoard} onRemoveBoard={removeBoard} onPreset={setKnobPreset} />
     </header>
 

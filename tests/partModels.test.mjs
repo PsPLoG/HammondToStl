@@ -6,7 +6,7 @@ import { ENCLOSURES, DEFAULT_PARTS, DEFAULT_SETTINGS } from '../src/presets.js';
 import { partWorld, layoutIssues } from '../src/layout.js';
 import { JACK_VARIANTS, jackVariant, savedJackVariant, setJackVariant } from '../src/jackVariants.js';
 import { makePartReference } from '../src/partModels.js';
-import { CAD_CATALOG, loadCatalogCad, makeMountedCadPart } from '../src/externalCad.js';
+import { CAD_CATALOG, loadCatalogCad, makeMountedCadPart, makeCadBoardPlacementCheck } from '../src/externalCad.js';
 import hooyaCad from '../src/cad/hooyaPj609ba.json' with { type: 'json' };
 
 const preset = ENCLOSURES['1590B'];
@@ -246,4 +246,25 @@ test('legacy built-in jack pair switches to PJ-612A and other saved model choice
   assert.equal(savedJackVariant({ id: 'audio-2', jackType: 'turtle-pj609ba' }, 3), 'box');
   assert.equal(savedJackVariant({ id: 'audio-2', jackType: 'turtle-pj609ba' }, 4), 'turtle-pj609ba');
   assert.equal(savedJackVariant({ id: 'custom-jack', jackType: 'box-amphenol' }, 3), 'box-amphenol');
+});
+
+test('automatic panel placement checks translated CAD against fixed PCB positions', () => {
+  const part = { id: 'pot', type: 'potentiometer', face: 'top', u: 0, v: 0 };
+  const pcb = { width: 10, length: 10, thickness: 1.6, x: 0, z: 0, bottomY: 20 };
+  const group = new THREE.Group();
+  const housing = new THREE.Mesh(new THREE.BoxGeometry(6, 10, 6), new THREE.MeshBasicMaterial());
+  housing.position.y = -5;
+  group.add(housing);
+  try {
+    const asset = { id: 'local', group, axis: '+y', mountPoint: [0, 0, 0], outside: 0 };
+    const accepts = makeCadBoardPlacementCheck([part], [pcb], preset, DEFAULT_SETTINGS, { pot: asset });
+    assert.equal(accepts(part), false);
+    assert.equal(accepts({ ...part, u: 12 }), true);
+    const acceptsLid = makeCadBoardPlacementCheck([part], [pcb], preset,
+      { ...DEFAULT_SETTINGS, mountingPanel: 'lid' }, { pot: asset });
+    assert.equal(acceptsLid(part), true);
+  } finally {
+    housing.geometry.dispose();
+    housing.material.dispose();
+  }
 });

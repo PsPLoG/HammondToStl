@@ -307,8 +307,42 @@ export function makeMountedCadPart(part, preset, wall, asset) {
   holder.userData.linkedCad = true;
   return holder;
 }
-// Broad-phase check of actual imported CAD triangles' world-space bounds against PCB.
-// Conservative by design: overlap is a possible collision, not proof of mesh intersection.
+function pcbBounds(board) {
+  return new THREE.Box3().setFromCenterAndSize(
+    new THREE.Vector3(board.x, board.bottomY + board.thickness / 2, board.z),
+    new THREE.Vector3(board.width, board.thickness, board.length),
+  );
+}
+
+export function makeCadBoardPlacementCheck(parts, boards, preset, settings, assets) {
+  if (!boards.length) return () => true;
+  const mountBounds = (source, asset) => {
+    const { part, thickness } = partMount({ ...source, u: 0, v: 0 }, settings);
+    const model = makeMountedCadPart(part, preset, thickness, asset);
+    return { bounds: new THREE.Box3().setFromObject(model), origin: model.position };
+  };
+  const positions = new Map(parts.filter(part => assets[part.id])
+    .map(part => [part.id, mountBounds(part, assets[part.id])]));
+  const alpha = CAD_CATALOG.potentiometer[0];
+  const cachedAlpha = Object.values(assets).find(asset => asset.id === alpha.id);
+  const defaultPot = cachedAlpha && mountBounds({ face: 'top' },
+    { ...cachedAlpha, ...alpha, offsetX: 0, offsetY: 0, offsetZ: 0 });
+  const obstacles = boards.map(pcbBounds);
+  const offset = new THREE.Vector3();
+  const moved = new THREE.Box3();
+  return source => {
+    const initial = positions.get(source.id) ?? (
+      source.face === 'top' && source.type === 'potentiometer' && (!source.hardwareVariant || source.hardwareVariant === 'alpha')
+        ? defaultPot : null);
+    if (!initial) return true;
+    const { part, thickness } = partMount(source, settings);
+    const { position } = partWorld(part, preset, thickness, thickness / 2);
+    moved.copy(initial.bounds).translate(offset.set(...position).sub(initial.origin));
+    return obstacles.every(board => !board.intersectsBox(moved));
+  };
+}
+
+// Conservative check of world-space bounds against PCB.
 export function checkImportedCadBoards(parts, boards, preset, settings, assets) {
   const warnings = [];
   for (const source of parts) {
@@ -319,11 +353,7 @@ export function checkImportedCadBoards(parts, boards, preset, settings, assets) 
     model.updateMatrixWorld(true);
     const bounds = new THREE.Box3().setFromObject(model);
     for (const board of boards) {
-      const pcb = new THREE.Box3().setFromCenterAndSize(
-        new THREE.Vector3(board.x, board.bottomY + board.thickness / 2, board.z),
-        new THREE.Vector3(board.width, board.thickness, board.length),
-      );
-      if (bounds.intersectsBox(pcb)) warnings.push({
+      if (bounds.intersectsBox(pcbBounds(board))) warnings.push({
         id: part.id,
         error: part.id + ' / ' + board.name + ': 불러온 CAD 외형이 PCB와 겹칠 가능성이 있습니다. (AABB 경고)',
       });

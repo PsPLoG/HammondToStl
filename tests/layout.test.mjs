@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_PARTS, DEFAULT_SETTINGS, ENCLOSURES } from '../src/presets.js';
-import { faceSize, edgeDistances, layoutIssues, moveWithSnap, distribute, partWorld, overlappingHoles, safePosition, issueForPart, assemblyIssues } from '../src/layout.js';
+import { faceSize, edgeDistances, layoutIssues, moveWithSnap, distribute, findOpenSpot, partWorld, overlappingHoles, safePosition, issueForPart, assemblyIssues } from '../src/layout.js';
 
 const settings = { ...DEFAULT_SETTINGS };
 
@@ -92,4 +92,16 @@ test('drill overlap follows the intersection of actual hole sizes on the same fa
   assert.deepEqual(overlappingHoles([a, { ...b, face: 'left' }]), []);
   const [nested] = overlappingHoles([a, { ...b, u: 0 }]);
   assert.ok(nested.points.every(([u, v]) => Math.abs(Math.hypot(u, v) - 4) < 1e-8));
+});
+
+test('automatic placement preserves a valid requested position and reports a full face', () => {
+  const part = { id: 'copy', type: 'led', face: 'top', u: 10, v: 12, hole: 5, keepout: 9 };
+  assert.deepEqual(findOpenSpot(part, [], settings), part);
+  assert.equal(findOpenSpot({ ...part, face: 'front', keepout: 35 }, [], settings), null);
+});
+
+test('distribution keeps the original layout if its result conflicts with a PCB', () => {
+  const result = distribute(DEFAULT_PARTS, 'top', 'v', settings, () => false);
+  assert.equal(result.parts, DEFAULT_PARTS);
+  assert.ok(result.error);
 });

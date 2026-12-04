@@ -163,13 +163,19 @@ export function nearestNeighbor(part, parts) {
   return best;
 }
 
-// Spacing is based on the actual keepout diameters, not merely on hole centres.
-export function distribute(parts, face, axis, settings) {
+export function distribute(parts, face, axis, settings, checkPosition = () => true) {
   const target = parts.filter(p => p.face === face).sort((a, b) => a[axis] - b[axis]);
   if (target.length < 2) return { parts, error: '해당 면에 부품이 2개 이상 있어야 합니다.' };
   const d = faceSize(settings.enclosure, face);
   const size = axis === 'u' ? d.width : d.height;
-  const total = target.reduce((sum, p) => sum + clearanceDiameter(p), 0);
+  const footprints = target.map(p => {
+    const radius = clearanceDiameter(p) / 2;
+    const body = panelBody(p);
+    if (!body) return { before: radius, after: radius };
+    const [start, end] = axis === 'u' ? [body.left, body.right] : [body.top, body.bottom];
+    return { before: Math.max(radius, p[axis] - start), after: Math.max(radius, end - p[axis]) };
+  });
+  const total = footprints.reduce((sum, { before, after }) => sum + before + after, 0);
   const free = size - settings.edgeClearance * 2 - total;
   const gap = free / (target.length + 1);
   if (gap < settings.partGap) {
@@ -177,28 +183,35 @@ export function distribute(parts, face, axis, settings) {
   }
   let cursor = -size / 2 + settings.edgeClearance + gap;
   const changed = new Map();
-  target.forEach(p => {
-    changed.set(p.id, round1(cursor + clearanceDiameter(p) / 2));
-    cursor += clearanceDiameter(p) + gap;
+  target.forEach((p, index) => {
+    const { before, after } = footprints[index];
+    changed.set(p.id, round1(cursor + before));
+    cursor += before + after + gap;
   });
-  return { parts: parts.map(p => changed.has(p.id) ? { ...p, [axis]: changed.get(p.id) } : p), gap: round1(gap) };
+  const arranged = parts.map(p => changed.has(p.id) ? { ...p, [axis]: changed.get(p.id) } : p);
+  for (const part of arranged) {
+    if (!changed.has(part.id)) continue;
+    const error = issueForPart(part, arranged, settings);
+    if (error) return { parts, error };
+    if (!checkPosition(part)) return { parts, error: '균등 배치 시 부품 CAD 외형이 PCB와 겹칩니다.' };
+  }
+  return { parts: arranged, gap: round1(gap) };
 }
 
 export function findOpenSpot(newPart, parts, settings) {
   const d = faceSize(settings.enclosure, newPart.face);
-  const candidates = [{ u: 0, v: 0 }];
-  // Scan from centre toward the outside, with fine enough increments for small cases.
-  for (let radius = 7; radius < Math.max(d.width, d.height); radius += 6) {
+  const origin = safePosition(newPart, settings);
+  const fits = p => !issueForPart(p, parts, settings);
+  if (fits(origin)) return origin;
+  // Search outwards from the requested point, which may be a duplication offset.
+  for (let radius = 2; radius <= Math.hypot(d.width, d.height); radius += 2) {
     for (let i = 0; i < 16; i++) {
       const theta = 2 * Math.PI * i / 16;
-      candidates.push({ u: radius * Math.cos(theta), v: radius * Math.sin(theta) });
+      const next = safePosition({ ...newPart, u: origin.u + radius * Math.cos(theta), v: origin.v + radius * Math.sin(theta) }, settings);
+      if (fits(next)) return next;
     }
   }
-  for (const c of candidates) {
-    const next = safePosition({ ...newPart, ...c }, settings);
-    if (!issueForPart(next, [...parts, next], settings)) return next;
-  }
-  return safePosition(newPart, settings);
+  return null;
 }
 
 export function partMount(part, settings) {

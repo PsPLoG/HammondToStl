@@ -66,3 +66,29 @@ test('1590B templates keep centred rows, the reference triangle and aligned six-
   assert.deepEqual(second, third);
   assert.equal(first[0], -first[1]);
 });
+
+test('1590B uses the saved 34 by 27 mm four-knob grid and keeps all other hardware in place', () => {
+  for (const mountingPanel of ['top', 'lid']) {
+    const settings = { ...DEFAULT_SETTINGS, mountingPanel };
+    const result = applyKnobPreset(4, DEFAULT_PARTS, settings);
+    assert.deepEqual(result.rows, [2, 2]);
+    assert.equal(result.firstRow, 22.3);
+    assert.equal(result.pitch, 34);
+    assert.equal(result.rowPitch, 27);
+    assert.deepEqual(result.parts.filter(p => p.type === 'potentiometer').map(p => [p.u, p.v]),
+      [[-17, -33.9], [17, -33.9], [-17, -6.9], [17, -6.9]]);
+    assert.deepEqual(result.parts.filter(p => p.type !== 'potentiometer'),
+      DEFAULT_PARTS.filter(p => p.type !== 'potentiometer'));
+    assert.deepEqual(layoutIssues(result.parts, settings), []);
+  }
+});
+
+test('presets move the reference grid away from a PCB obstruction or leave the layout intact', () => {
+  const canPlace = part => part.v > -27;
+  const adjusted = applyKnobPreset(4, [], DEFAULT_SETTINGS, canPlace);
+  assert.ok(adjusted.parts.every(canPlace));
+  assert.ok(adjusted.firstRow > 29);
+  const blocked = applyKnobPreset(1, DEFAULT_PARTS, DEFAULT_SETTINGS, () => false);
+  assert.ok(blocked.error);
+  assert.equal(blocked.parts, DEFAULT_PARTS);
+});
