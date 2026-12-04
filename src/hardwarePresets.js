@@ -26,7 +26,7 @@ export const HARDWARE_PRESETS = {
     dipDual: { label: '미니딥 듀얼', hole: 5, keepout: 6.35, body: [9, 8] },
   },
   footswitch: {
-    foot: { label: '일반 풋스위치', hole: 12, keepout: 25, body: [19.5, 17] },
+    foot: { label: '일반 3PDT 풋스위치', hole: 12, keepout: 24, body: [19.5, 17] },
     momentary: { label: '모멘터리 풋스위치 · 홀 실측 입력', hole: 0, keepout: 17.35, body: [17.35, 29.01], bodyOffset: -4.17 },
   },
   led: {
@@ -37,7 +37,7 @@ export const HARDWARE_PRESETS = {
   },
   dcJack: {
     dc022: { label: 'DC-022 · 기존 참고 모델', hole: 12, keepout: 19 },
-    dc201: { label: 'PedalParts DC201', hole: 12, keepout: 16, body: [19, 16], sideView: true },
+    dc201: { label: 'PedalParts DC201', hole: 12, keepout: 16.38, body: [18.89, 16.38], sideView: true },
     miniDc: { label: 'PedalParts mini DC', hole: 8, keepout: 10.35, body: [17.35, 10.35], sideView: true },
     lumberg: { label: 'Lumberg DC', hole: 13, keepout: 16.35, body: [19.35, 16.35], sideView: true },
   },

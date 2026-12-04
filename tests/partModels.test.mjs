@@ -81,8 +81,6 @@ test('both third-party jack models have direct public CAD sources and distinct v
   assert.ok(box.url.endsWith('/ACJS-MHOM.stp'));
   assert.ok(turtle.url.endsWith('/jack_6.35mm_female.wrl'));
   assert.equal(turtle.axis, '-y');
-  assert.equal(DEFAULT_PARTS.find(p=>p.id==='audio-1').jackType, 'box');
-  assert.equal(DEFAULT_PARTS.find(p=>p.id==='audio-2').jackType, 'box');
 });
 
 test('Alpha RV16 shaft origin aligns with drilled hole, not asymmetric full CAD bounds', () => {
@@ -222,7 +220,8 @@ test('white DC-022 flange seats on the outside and its nut sits inside the panel
 });
 
 test('PJ-612A reference seats on both side walls with its socket facing outward', () => {
-  for (const part of DEFAULT_PARTS.filter(part => part.type === 'audioJack')) {
+  for (const source of DEFAULT_PARTS.filter(part => part.type === 'audioJack')) {
+    const part = setJackVariant(source, 'box');
     const model = makePartReference(part, preset, wall);
     model.updateMatrixWorld(true);
     const inside = new THREE.Box3().setFromObject(model.children[0]);
@@ -238,6 +237,32 @@ test('PJ-612A reference seats on both side walls with its socket facing outward'
         if (node.isMesh) { node.geometry.dispose(); node.material.dispose(); }
       });
     }
+  }
+});
+
+test('PedalParts side references align with the through-holes and fit the battery layout', () => {
+  const parts = DEFAULT_PARTS.filter(part => part.face === 'left' || part.face === 'right');
+  const bounds = [];
+  for (const part of parts) {
+    const model = makePartReference(part, preset, wall);
+    model.updateMatrixWorld(true);
+    const socket = model.children[part.type === 'audioJack' ? 1 : 0];
+    const box = new THREE.Box3().setFromObject(socket);
+    const center = box.getCenter(new THREE.Vector3());
+    const outward = part.face === 'left' ? -box.min.x : box.max.x;
+    try {
+      assert.ok(Math.abs(center.z - part.u) < 1e-5);
+      assert.ok(Math.abs(center.y - preset.h / 2) < 1e-5);
+      assert.ok(Math.abs(outward - (preset.w / 2 + (part.type === 'audioJack' ? 5.19 : 2.18))) < 1e-5);
+      bounds.push(new THREE.Box3().setFromObject(model));
+    } finally {
+      model.traverse(node => {
+        if (node.isMesh) { node.geometry.dispose(); node.material.dispose(); }
+      });
+    }
+  }
+  for (const [i, box] of bounds.entries()) {
+    for (const other of bounds.slice(i + 1)) assert.equal(box.intersectsBox(other), false);
   }
 });
 

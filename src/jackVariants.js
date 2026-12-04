@@ -12,7 +12,7 @@ export const JACK_VARIANTS = Object.freeze({
     id: 'pedalparts-audio', label: 'PedalParts 인풋 / 아웃풋 잭',
     hole: 10, keepout: 16.38, body: [35.34, 16.38],
     source: PEDALPARTS_SOURCE,
-    note: 'PedalParts 측면 도면 기준입니다.',
+    note: 'PedalParts 측면 도면 기준으로 만든 3D 참고 모델입니다.',
   }),
   'pedalparts-turtle': Object.freeze({
     id: 'pedalparts-turtle', label: 'PedalParts 거북잭',

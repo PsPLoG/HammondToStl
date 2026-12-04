@@ -1,3 +1,6 @@
+import { setHardwarePreset } from './hardwarePresets.js';
+import { setJackVariant } from './jackVariants.js';
+
 // w/l are nominal exterior dimensions. h is BODY depth excluding the separate
 // 3.2 mm default lid, while assembledH is the nominal assembled reference height.
 // Rounded corners, casting drafts and lid overlaps are simplified.
@@ -26,15 +29,41 @@ export const COMPONENTS = {
   dcJack: { label: 'DC 전원 잭', short: 'DC', hole: 12.0, keepout: 19.0, color: '#8cdbd0', glyph: '⏚', hint: '패널 DC 잭 예시' },
 };
 
+// The Studio's 1590B battery layout measures from the upper edge in plan view.
+const center1590B = distance => Math.round((distance - ENCLOSURES['1590B'].l / 2) * 10) / 10;
+const standardParts = [
+  setHardwarePreset({ id: 'led-1', type: 'led', face: 'top', u: 0, v: center1590B(10) }, 'led5'),
+  setHardwarePreset({ id: 'foot-1', type: 'footswitch', face: 'top', u: 0, v: center1590B(80) }, 'foot'),
+  setJackVariant({ id: 'audio-1', type: 'audioJack', jackRole: 'out', face: 'left', u: center1590B(63), v: 0 }, 'pedalparts-audio'),
+  setJackVariant({ id: 'audio-2', type: 'audioJack', jackRole: 'in', face: 'right', u: center1590B(63), v: 0 }, 'pedalparts-audio'),
+  setHardwarePreset({ id: 'dc-1', type: 'dcJack', face: 'right', u: center1590B(82), v: 0 }, 'dc201'),
+];
+
 export const DEFAULT_PARTS = [
   { id: 'pot-1', type: 'potentiometer', face: 'top', u: -15.2, v: -30, hole: 7.5, keepout: 19 },
   { id: 'pot-2', type: 'potentiometer', face: 'top', u: 15.2, v: -30, hole: 7.5, keepout: 19 },
-  { id: 'led-1', type: 'led', face: 'top', u: 0, v: 14, hole: 5, keepout: 9 },
-  { id: 'foot-1', type: 'footswitch', face: 'top', u: 0, v: 36, hole: 12, keepout: 25 },
-  { id: 'audio-1', type: 'audioJack', jackType: 'box', face: 'left', u: 0, v: 0, hole: 9.6, keepout: 19 },
-  { id: 'audio-2', type: 'audioJack', jackType: 'box', face: 'right', u: 0, v: 0, hole: 9.6, keepout: 19 },
-  { id: 'dc-1', type: 'dcJack', face: 'back', u: 0, v: 0, hole: 12, keepout: 19 },
+  ...standardParts,
 ];
+
+const optionalControls = {
+  toggle: { variant: 'regularSingle', depth: 54 },
+  rotary: { variant: 'rotary3', depth: 65 },
+};
+
+export function newPartDefaults(id, type, face, enclosure) {
+  const reference = standardParts.find(part => part.type === type && part.face === face);
+  if (enclosure === '1590B' && reference) return { ...reference, id };
+  const { hole, keepout } = COMPONENTS[type];
+  const part = { id, type, face, u: 0, v: 0, hole, keepout };
+  const control = optionalControls[type];
+  if (control) {
+    if (enclosure === '1590B' && face === 'top') part.v = center1590B(control.depth);
+    return setHardwarePreset(part, control.variant);
+  }
+  if (type === 'audioJack') return setJackVariant(part, 'pedalparts-audio');
+  if (type === 'dcJack') return setHardwarePreset(part, 'dc201');
+  return part;
+}
 
 export const DEFAULT_SETTINGS = {
   enclosure: '1590B',

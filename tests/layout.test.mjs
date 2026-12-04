@@ -1,7 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_PARTS, DEFAULT_SETTINGS, ENCLOSURES } from '../src/presets.js';
+import { DEFAULT_PARTS, DEFAULT_SETTINGS, ENCLOSURES, newPartDefaults } from '../src/presets.js';
 import { faceSize, edgeDistances, layoutIssues, moveWithSnap, distribute, findOpenSpot, partWorld, overlappingHoles, safePosition, issueForPart, assemblyIssues } from '../src/layout.js';
+
+test('1590B uses the Drilling Studio battery layout for non-knob hardware', () => {
+  const parts = DEFAULT_PARTS.filter(part => part.type !== 'potentiometer');
+  const distance = part => Math.round(((part.face === 'top' ? part.v : part.u) + ENCLOSURES['1590B'].l / 2) * 10) / 10;
+  assert.deepEqual(parts.map(part => [part.jackRole ?? part.hardwareVariant, part.face, distance(part), part.hole]), [
+    ['led5', 'top', 10, 5],
+    ['foot', 'top', 80, 12],
+    ['out', 'left', 63, 10],
+    ['in', 'right', 63, 10],
+    ['dc201', 'right', 82, 12],
+  ]);
+  for (const part of parts) {
+    const seed = newPartDefaults(part.id, part.type, part.face, '1590B');
+    assert.deepEqual(seed, part);
+    if (part.type === 'audioJack') assert.equal(part.jackType, 'pedalparts-audio');
+  }
+  assert.equal(distance(newPartDefaults('test-toggle', 'toggle', 'top', '1590B')), 54);
+  assert.equal(distance(newPartDefaults('test-rotary', 'rotary', 'top', '1590B')), 65);
+  assert.equal(newPartDefaults('test-rotary', 'rotary', 'top', '1590A').v, 0);
+  assert.deepEqual(layoutIssues(DEFAULT_PARTS, { ...DEFAULT_SETTINGS, mountingPanel: 'lid' }), []);
+});
 
 const settings = { ...DEFAULT_SETTINGS };
 

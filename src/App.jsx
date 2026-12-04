@@ -8,7 +8,7 @@ import {
   MoveHorizontal, MoveVertical, Plus, RotateCcw, Save, Settings2, Trash2, Upload,
   WandSparkles, X, AlertTriangle, Crosshair, Ruler, CircleDot, CircleCheck,
 } from 'lucide-react';
-import { COMPONENTS, DEFAULT_PARTS, DEFAULT_SETTINGS, ENCLOSURES, FACES, getPreset } from './presets.js';
+import { COMPONENTS, DEFAULT_PARTS, DEFAULT_SETTINGS, ENCLOSURES, FACES, getPreset, newPartDefaults } from './presets.js';
 import {
   mm, round1, clamp, faceSize, safePosition, moveWithSnap, layoutIssues,
   issueForPart, edgeDistances, nearestNeighbor, distribute, findOpenSpot, overlappingHoles, partMount, partWorld, assemblyIssues,
@@ -36,6 +36,7 @@ const faceLabel = (face, settings) => face === 'top' && settings.mountingPanel =
 const FACES_SET = new Set(FACES.map(f => f.id));
 const COMP_SET = new Set(Object.keys(COMPONENTS));
 const idGen = () => (globalThis.crypto?.randomUUID?.() ?? `part-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+const componentCode = part => part.jackRole?.toUpperCase() ?? COMPONENTS[part.type].short;
 
 function readLocalProject() {
   try {
@@ -69,13 +70,14 @@ function sanitizeProject(json) {
     const variants = HARDWARE_PRESETS[x.type];
     const hardwareVariant = variants && Object.hasOwn(variants, x.hardwareVariant) ? x.hardwareVariant : undefined;
     const jackType = x.type === 'audioJack' ? savedJackVariant(x, json.version) : undefined;
+    const jackRole = jackType && (x.jackRole === 'in' || x.jackRole === 'out') ? x.jackRole : undefined;
     const spec = hardwarePreset({ type: x.type, hardwareVariant });
     const dimensions = JACK_VARIANTS[jackType] ?? spec ?? COMPONENTS[x.type];
     const hole = dimensions.hole === 0 && !Number(x.hole)
       ? 0 : clamp(Number(x.hole) || dimensions.hole, 1, 32);
     const keepout = clamp(Number(x.keepout) || dimensions.keepout, hole, 45);
     const knobDiameter = spec?.knobs?.includes(x.knobDiameter) ? x.knobDiameter : undefined;
-    return { id, type: x.type, hardwareVariant, knobDiameter, jackType, face: x.face,
+    return { id, type: x.type, hardwareVariant, knobDiameter, jackType, jackRole, face: x.face,
       u: round1(Number(x.u) || 0), v: round1(Number(x.v) || 0), hole, keepout };
   });
   const boardPreset = getPreset(s.enclosure);
@@ -343,7 +345,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
                 fill="none" stroke={invalid ? '#de6660' : '#638182'} strokeWidth=".3" strokeDasharray="1 .8" aria-label="내부 몸체 외곽" />}
               <circle cx={p.u} cy={p.v} r={p.hole/2} fill="#273b43" stroke={invalid ? '#ef555b' : active ? '#a8ef90' : '#fff'} strokeWidth={active || invalid ? 0.75 : 0.45} />
               <circle cx={p.u} cy={p.v} r={Math.max(5, radius)} fill="transparent" />
-              <text x={p.u} y={p.v+1.1} textAnchor="middle" fill="white" fontWeight="800" fontSize={Math.min(3.2, p.hole*0.43)} pointerEvents="none">{meta.short === 'FOOT' ? 'FS' : meta.short === 'TOGGLE' ? 'T' : meta.short.slice(0,2)}</text>
+              <text x={p.u} y={p.v+1.1} textAnchor="middle" fill="white" fontWeight="800" fontSize={Math.min(3.2, p.hole*0.43)} pointerEvents="none">{p.jackRole ? componentCode(p) : meta.short === 'FOOT' ? 'FS' : meta.short === 'TOGGLE' ? 'T' : meta.short.slice(0,2)}</text>
               {active && <circle cx={p.u} cy={p.v} r={radius + 1.65} fill="none" stroke="#288b7e" strokeWidth=".35" strokeDasharray="1.1 1.2" pointerEvents="none" />}
             </g>;
           })}
@@ -500,7 +502,7 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
         <meshBasicMaterial color={invalid ? '#ed233b' : selected ? '#baff78' : '#72c1b6'} transparent opacity={selected || invalid ? 1 : .56} depthWrite={false} />
       </mesh>
       {selected && <Html position={labelPosition} center zIndexRange={[10, 0]} style={{ pointerEvents: 'none' }}>
-        <div className="three-label">{COMPONENTS[source.type].short} <b>{source.hole ? 'Ø ' + source.hole.toFixed(1) : '홀 실측 필요'}</b></div>
+        <div className="three-label">{componentCode(source)} <b>{source.hole ? 'Ø ' + source.hole.toFixed(1) : '홀 실측 필요'}</b></div>
       </Html>}
     </group>;
   };
@@ -757,7 +759,7 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
   return <aside className="inspector">
     <div className="inspector-head"><span className="section-eyebrow">PROPERTIES</span><h2>속성 및 측정</h2></div>
     {!selected ? <div className="empty-inspector"><div className="empty-inspector-icon"><MousePointer2 size={25} /></div><h3>부품을 선택하세요</h3><p>2D 도면에서 부품을 클릭하면<br />좌표, 가공 치수, 벽 간격이 표시됩니다.</p><span>SELECT AN ELEMENT</span></div> : <div className="inspector-body">
-      <div className="selected-meta"><div className="inspector-symbol" style={{ '--accent': COMPONENTS[selected.type].color }}>{COMPONENTS[selected.type].glyph}</div><div><span>SELECTED COMPONENT</span><h3>{COMPONENTS[selected.type].label}</h3><small>{faceLabel(selected.face, settings)} · {COMPONENTS[selected.type].short}</small></div></div>
+      <div className="selected-meta"><div className="inspector-symbol" style={{ '--accent': COMPONENTS[selected.type].color }}>{COMPONENTS[selected.type].glyph}</div><div><span>SELECTED COMPONENT</span><h3>{COMPONENTS[selected.type].label}</h3><small>{faceLabel(selected.face, settings)} · {componentCode(selected)}</small></div></div>
       <div className="inspector-section"><h4><Crosshair size={15} /> 위치 <span>CENTER ORIGIN</span></h4><div className="two-fields">
         <NumberField label="화면 X / U" value={selected.u} onCommit={u => onUpdate(selected.id, { u })} />
         <NumberField label="화면 Y / V" value={selected.v} onCommit={v => onUpdate(selected.id, { v })} />
@@ -806,7 +808,10 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
             HOOYA 실물 6핀 잭 VRML 사용
           </button></div>}
         <p className="micro-help">STEP/STP, IGES/IGS, BREP, STL, OBJ, GLB, WRL/VRML 파일을 불러올 수 있습니다.</p>
-        {!cadAssets[selected.id] && selected.type === 'dcJack' && hasPartReference(selected) && <p className="micro-help">기본 모델은 흰색 DC-022 2.1 mm 참고 모델입니다. <a href="https://www.taydaelectronics.com/datasheets/A-2237.pdf" target="_blank" rel="noopener noreferrer">치수 도면</a></p>}
+        {!cadAssets[selected.id] && selected.type === 'dcJack' && hasPartReference(selected) &&
+          (selected.hardwareVariant === 'dc201'
+            ? <p className="micro-help">PedalParts 도면 기준 흰색 DC201 참고 모델입니다.</p>
+            : <p className="micro-help">기본 모델은 흰색 DC-022 2.1 mm 참고 모델입니다. <a href="https://www.taydaelectronics.com/datasheets/A-2237.pdf" target="_blank" rel="noopener noreferrer">치수 도면</a></p>)}
         {!cadAssets[selected.id] && !hasPartReference(selected) && <p className="micro-help">3D CAD 미연결: 부품 모형을 표시하지 않습니다. (홀은 그대로 표시)</p>}
         <select className="cad-select" value={cadAssets[selected.id]?.id || ''} disabled={!!cadLoading[selected.id]} onChange={event => event.target.value ? onCatalogCad(selected, event.target.value) : onRemoveCad(selected.id)}>
           <option value="">{hasPartReference(selected) ? '기본 참고 모델' : 'CAD 없음 — 3D 모형 숨김'}</option>
@@ -1076,8 +1081,8 @@ export default function App() {
   };
   const addPart = (type) => {
     const meta = COMPONENTS[type];
-    const spec = type === 'audioJack' ? JACK_VARIANTS.box : null;
-    const newPart = findOpenSpot({ id: idGen(), type, ...(spec ? { jackType: spec.id } : {}), face: activeFace, u: 0, v: 0, hole: spec?.hole ?? meta.hole, keepout: spec?.keepout ?? meta.keepout }, parts, settings);
+    const seed = newPartDefaults(idGen(), type, activeFace, settings.enclosure);
+    const newPart = findOpenSpot(seed, parts, settings);
     if (!newPart) { notify('이 면에 부품을 추가할 여유 공간이 없습니다.', 'error'); return; }
     setParts(list => [...list, newPart]);
     selectPart(newPart.id);

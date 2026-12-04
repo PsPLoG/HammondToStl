@@ -6,8 +6,10 @@ import { layoutIssues } from '../src/layout.js';
 import { setHardwarePreset, setKnobDiameter } from '../src/hardwarePresets.js';
 
 test('all six knob counts generate valid spaced templates for 1590B', () => {
+  // Use the Studio's placement for a footswitch without a battery below it.
+  const parts = DEFAULT_PARTS.map(part => part.type === 'footswitch' ? { ...part, v: 37.8 } : part);
   for (let count=1;count<=6;count++) {
-    const result=applyKnobPreset(count,DEFAULT_PARTS,DEFAULT_SETTINGS);
+    const result=applyKnobPreset(count,parts,DEFAULT_SETTINGS);
     assert.equal(result.error,undefined,count + ' knobs: ' + result.error);
     const pots=result.parts.filter(p=>p.face==='top'&&p.type==='potentiometer');
     assert.equal(pots.length,count);
@@ -15,7 +17,8 @@ test('all six knob counts generate valid spaced templates for 1590B', () => {
   }
 });
 test('knob preset preserves other components and does not accumulate knobs', () => {
-  const a=applyKnobPreset(6,DEFAULT_PARTS,DEFAULT_SETTINGS);
+  const a=applyKnobPreset(4,DEFAULT_PARTS,DEFAULT_SETTINGS);
+  assert.equal(a.error, undefined);
   const b=applyKnobPreset(2,a.parts,DEFAULT_SETTINGS);
   assert.equal(b.parts.filter(p=>p.face==='top'&&p.type==='potentiometer').length,2);
   const originalOthers=DEFAULT_PARTS.filter(p=>p.type!=='potentiometer');
@@ -54,17 +57,27 @@ test('inner pot footprints and unspecified momentary drills block fabrication', 
 });
 
 test('1590B templates keep centred rows, the reference triangle and aligned six-knob columns', () => {
+  const parts = DEFAULT_PARTS.map(part => part.type === 'footswitch' ? { ...part, v: 37.8 } : part);
   const knobRows = count => {
-    const { parts } = applyKnobPreset(count, DEFAULT_PARTS, DEFAULT_SETTINGS);
-    const groups = Map.groupBy(parts.filter(part => part.type === 'potentiometer'), part => part.v);
+    const result = applyKnobPreset(count, parts, DEFAULT_SETTINGS);
+    assert.equal(result.error, undefined);
+    const groups = Map.groupBy(result.parts.filter(part => part.type === 'potentiometer'), part => part.v);
     return Array.from(groups.values(), row => row.map(part => part.u));
   };
   assert.deepEqual(knobRows(3), [[-17, 17], [0]]);
-  assert.deepEqual(knobRows(5).map(row => row.length), [2, 1, 2]);
+  assert.deepEqual(knobRows(5).map(row => row.length), [2, 2, 1]);
   const [first, second, third] = knobRows(6);
   assert.deepEqual(first, second);
   assert.deepEqual(second, third);
   assert.equal(first[0], -first[1]);
+});
+
+test('larger presets leave the default battery layout intact when the 19 mm knobs do not fit', () => {
+  for (const count of [5, 6]) {
+    const result = applyKnobPreset(count, DEFAULT_PARTS, DEFAULT_SETTINGS);
+    assert.match(result.error, /여유 공간/);
+    assert.equal(result.parts, DEFAULT_PARTS);
+  }
 });
 
 test('1590B uses the saved 34 by 27 mm four-knob grid and keeps all other hardware in place', () => {
