@@ -1,7 +1,10 @@
+import { clearanceDiameter } from './hardwarePresets.js';
+
 const tenth = n => Math.round(n * 10) / 10;
 
-export function faceScreenClearances({ u, v, keepout }, dim) {
-  const r = keepout / 2;
+export function faceScreenClearances(part, dim) {
+  const { u, v } = part;
+  const r = clearanceDiameter(part) / 2;
   return {
     left: tenth(dim.width / 2 + u - r),
     right: tenth(dim.width / 2 - u - r),

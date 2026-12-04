@@ -242,7 +242,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
       event.key === 'Home' ? 1 : preset.w;
     onArtworkChange({ width: round1(width) });
   };
-  const e = focused ? faceScreenClearances({ ...focused, keepout: clearanceDiameter(focused) }, d) : null;
+  const e = focused ? faceScreenClearances(focused, d) : null;
   const neighbor = focused ? nearestNeighbor(focused, parts) : null;
   const textSize = clamp(Math.min(d.width, d.height) * 0.105, 2.9, 4.2);
   const r = focused ? clearanceDiameter(focused) / 2 : 0;
@@ -868,6 +868,8 @@ export default function App() {
   const [cadAssets, setCadAssets] = useState({});
   const [cadLoading, setCadLoading] = useState({});
   const [cadErrors, setCadErrors] = useState({});
+  const activeAutoCadRequest = useRef(new Map());
+  const activeManualCadRequest = useRef(new Map());
   const [selectedBoardId, setSelectedBoardId] = useState(null);
   const [activeFace, setActiveFace] = useState('top');
   const [selectedId, setSelectedId] = useState('foot-1');
@@ -899,43 +901,53 @@ export default function App() {
     if (!preserveSelection) { setSelectedId(null); setSelectedBoardId(null); }
   };
   const notify = (text, tone = 'info') => setNotification({ text, tone });
-  const onCatalogCad = async (part, id) => {
+  const stopAutoCad = id => {
+    const request = activeAutoCadRequest.current.get(id);
+    if (request) activeAutoCadRequest.current.set(id, { id: request.id });
+  };
+  const loadManualCad = async (part, load) => {
+    stopAutoCad(part.id);
+    const request = Symbol();
+    activeManualCadRequest.current.set(part.id, request);
+    const isCurrent = () => activeManualCadRequest.current.get(part.id) === request;
     setCadLoading(previous => ({...previous, [part.id]: true}));
     setCadErrors(previous => ({...previous, [part.id]: null}));
     try {
-      const asset = await loadCatalogCad(part.type, id);
+      const asset = await load();
+      if (!isCurrent()) return;
       setCadAssets(previous => ({...previous, [part.id]: asset}));
       notify('CAD 로드 성공: ' + asset.label);
     } catch(error) {
+      if (!isCurrent()) return;
       setCadErrors(previous => ({...previous, [part.id]: error.message}));
       notify('CAD 로드 실패: ' + error.message, 'error');
     } finally {
-      setCadLoading(previous => ({...previous, [part.id]: false}));
+      if (isCurrent()) {
+        activeManualCadRequest.current.delete(part.id);
+        setCadLoading(previous => ({...previous, [part.id]: false}));
+      }
     }
   };
-  const onLocalCad = async (part, file) => {
-    setCadLoading(previous => ({...previous, [part.id]: true}));
-    setCadErrors(previous => ({...previous, [part.id]: null}));
-    try {
-      const asset = await loadLocalCad(file);
-      setCadAssets(previous => ({...previous, [part.id]: asset}));
-      notify('개인 CAD 로드 성공: ' + file.name);
-    } catch(error) {
-      setCadErrors(previous => ({...previous, [part.id]: error.message}));
-      notify('CAD 로드 실패: ' + error.message, 'error');
-    } finally {
-      setCadLoading(previous => ({...previous, [part.id]: false}));
-    }
-  };
+  const onCatalogCad = (part, id) => loadManualCad(part, () => loadCatalogCad(part.type, id));
+  const onLocalCad = (part, file) => loadManualCad(part, () => loadLocalCad(file));
   const onRemoveCad = id => {
+    stopAutoCad(id);
+    activeManualCadRequest.current.delete(id);
     setCadAssets(previous => { const next={...previous}; delete next[id]; return next; });
+    setCadLoading(previous => ({...previous, [id]: false}));
     setCadErrors(previous => ({...previous, [id]: null}));
+  };
+  const clearProjectCad = () => {
+    activeAutoCadRequest.current.clear();
+    activeManualCadRequest.current.clear();
+    setCadAssets({});
+    setCadLoading({});
+    setCadErrors({});
   };
   const onAdjustCad = (id, patch) => setCadAssets(previous => previous[id] ? ({...previous,[id]:{...previous[id],...patch}}) : previous);
 
   // Autoload only exact, third-party STEP files. If a real CAD download fails,
   // keep the component hidden rather than rendering an invented placeholder.
-  const activeAutoCadRequest = useRef(new Map());
   useEffect(() => {
     const partIds = new Set(parts.map(part => part.id));
     for (const id of activeAutoCadRequest.current.keys()) {
@@ -1052,6 +1064,8 @@ export default function App() {
     notify('PCB를 삭제했습니다.');
   };
   const setKnobPreset = result => {
+    const nextIds = new Set(result.parts.map(part => part.id));
+    for (const part of parts) if (!nextIds.has(part.id)) onRemoveCad(part.id);
     setParts(result.parts);
     setSelectedId(result.parts.find(p => p.type === 'potentiometer' && p.face === 'top')?.id ?? null);
     setSelectedBoardId(null);
@@ -1067,6 +1081,7 @@ export default function App() {
     notify(`${meta.label} 추가됨 · ${faceLabel(activeFace, settings)}`);
   };
   const deletePart = (id) => {
+    onRemoveCad(id);
     setParts(list => list.filter(p => p.id !== id));
     setSelectedId(null);
     notify('부품이 삭제되었습니다.');
@@ -1096,6 +1111,7 @@ export default function App() {
     try {
       const json = sanitizeProject(JSON.parse(await file.text()));
       ++artworkRequest.current;
+      clearProjectCad();
       setArtwork(json.artwork);
       setSettings(json.settings); setParts(json.parts); setBoards(json.boards); setActiveFace('top'); setSelectedId(null); setSelectedBoardId(null);
       notify('프로젝트를 불러왔습니다.');
@@ -1106,6 +1122,7 @@ export default function App() {
   };
   const reset = () => {
     if (!window.confirm('현재 프로젝트를 초기화할까요? 로컬 저장 내용도 덮어써집니다.')) return;
+    clearProjectCad();
     setSettings({ ...DEFAULT_SETTINGS });
     setParts(DEFAULT_PARTS.map(p => ({ ...p })));
     setBoards([]); setSelectedBoardId(null);

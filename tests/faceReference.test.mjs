@@ -29,3 +29,9 @@ test('side-panel hole height is measured from the bottom-plate mating plane', ()
   assert.equal(lidDatumHeight({ face: 'top', u: 0, v: 0 }, preset), null);
   assert.equal(lidDatumScreenY('top', preset), null);
 });
+
+test('edge guides use the selected knob when it exceeds the saved hardware clearance', () => {
+  const dim = faceSize('1590B', 'top');
+  const part = { type: 'potentiometer', u: 0, v: 0, keepout: 16, knobDiameter: 23 };
+  assert.deepEqual(faceScreenClearances(part, dim), { left: 18.8, right: 18.8, top: 44.7, bottom: 44.7 });
+});

@@ -1,5 +1,5 @@
 import { COMPONENTS } from './presets.js';
-import { faceSize, layoutIssues, round1 } from './layout.js';
+import { faceSize, issueForPart, round1 } from './layout.js';
 import { clearanceDiameter, hardwarePreset } from './hardwarePresets.js';
 
 // Rows are centred on the case. Equal-width rows share the same columns.
@@ -37,7 +37,6 @@ export function applyKnobPreset(count, parts, settings) {
   const bodyHeight = Math.max(...pots.map(part => hardwarePreset(part)?.body?.[1] ?? 0));
   const minPitch = Math.ceil(Math.max(20, diameter + settings.partGap) * 10) / 10;
   const rowPitch = Math.ceil(Math.max(23, diameter + settings.partGap, bodyHeight + settings.partGap) * 10) / 10;
-  const potIds = new Set(pots.map(p => p.id));
 
   for (const rows of ROW_PATTERNS[count]) {
     const columns = Math.max(...rows);
@@ -66,7 +65,7 @@ export function applyKnobPreset(count, parts, settings) {
           };
         }));
         const candidate = [...other, ...positioned];
-        if (!layoutIssues(candidate, settings).some(issue => potIds.has(issue.id))) {
+        if (positioned.every(part => !issueForPart(part, candidate, settings))) {
           return { parts: candidate, count, rows, layout: rows.join('·') };
         }
       }
