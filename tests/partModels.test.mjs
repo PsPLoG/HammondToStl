@@ -58,13 +58,15 @@ test('the 16mm RV16 potentiometer points to a STEP source, not a 9mm substitute'
   assert.match(pot.name,/\.step$/);
 });
 test('jack variants retain distinct hole parameters', () => {
-  assert.equal(Object.keys(JACK_VARIANTS).length,4);
   const base={id:'jack',type:'audioJack',face:'left',u:0,v:0};
   const box=setJackVariant(base,'box');
   const turtle=setJackVariant(base,'turtle');
   assert.equal(jackVariant(box).id,'box');
   assert.equal(jackVariant(turtle).id,'turtle');
   assert.ok(turtle.hole>box.hole);
+  assert.equal(setJackVariant(base, 'pedalparts-audio').hole, 10);
+  assert.equal(setJackVariant(base, 'pedalparts-turtle').hole, 12);
+  assert.deepEqual(JACK_VARIANTS['pedalparts-turtle'].body, [36, 20]);
   assert.equal(makePartReference(turtle,preset,wall),null);
 });
 test('default layout still satisfies placement spacing rules', () => {

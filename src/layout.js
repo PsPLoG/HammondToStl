@@ -1,4 +1,5 @@
 import { getPreset } from './presets.js';
+import { clearanceDiameter, panelBody } from './hardwarePresets.js';
 import { getFastenerLayout, getLidTabs, interiorCompliance, outlineClearance } from './fasteners.js';
 
 export const mm = value => `${Number(value).toFixed(1)} mm`;
@@ -14,7 +15,7 @@ export function faceSize(enclosure, face) {
 
 export function safePosition(part, settings) {
   const dim = faceSize(settings.enclosure, part.face);
-  const r = part.keepout / 2;
+  const r = clearanceDiameter(part) / 2;
   const maxU = Math.max(0, dim.width / 2 - settings.edgeClearance - r);
   const maxV = Math.max(0, dim.height / 2 - settings.edgeClearance - r);
   return { ...part, u: round1(clamp(part.u, -maxU, maxU)), v: round1(clamp(part.v, -maxV, maxV)) };
@@ -22,7 +23,7 @@ export function safePosition(part, settings) {
 
 export function moveWithSnap(part, rawU, rawV, parts, settings, disableSnap = false) {
   const dim = faceSize(settings.enclosure, part.face);
-  const r = part.keepout / 2;
+  const r = clearanceDiameter(part) / 2;
   const uMax = Math.max(0, dim.width / 2 - settings.edgeClearance - r);
   const vMax = Math.max(0, dim.height / 2 - settings.edgeClearance - r);
   let u = clamp(rawU, -uMax, uMax);
@@ -45,10 +46,11 @@ export function moveWithSnap(part, rawU, rawV, parts, settings, disableSnap = fa
 
 export function issueForPart(part, parts, settings) {
   const d = faceSize(settings.enclosure, part.face);
-  const r = part.keepout / 2;
+  const r = clearanceDiameter(part) / 2;
   const edge = settings.edgeClearance;
   if (part.keepout < part.hole) return '부품 간섭 지름이 홀 지름보다 작습니다.';
-  if (part.hole <= 0 || part.keepout <= 0) return '지름은 0보다 커야 합니다.';
+  if (part.hole <= 0) return '실측한 관통 홀 지름을 입력해 주세요.';
+  if (part.keepout <= 0) return '지름은 0보다 커야 합니다.';
   if (d.width / 2 - Math.abs(part.u) - r < edge - 0.01 || d.height / 2 - Math.abs(part.v) - r < edge - 0.01) {
     return `벽과 ${mm(edge)} 이상 떨어뜨려 주세요.`;
   }
@@ -75,9 +77,32 @@ export function issueForPart(part, parts, settings) {
       }
     }
   }
+  const body = panelBody(part);
+  if (body) {
+    const preset = getPreset(settings.enclosure);
+    const corners = [[body.left, body.top], [body.right, body.top],
+      [body.right, body.bottom], [body.left, body.bottom]];
+    if (corners.some(([u, v]) => outlineClearance(preset, u, v) < settings.wall + 2 - 0.01)) {
+      return '내부 부품 몸체와 내벽 사이에 2.0 mm 이상 필요합니다.';
+    }
+    const { centers, radius } = getFastenerLayout(preset, settings);
+    if (centers.some(([u, v]) => Math.hypot(
+      Math.max(body.left - u, u - body.right, 0),
+      Math.max(body.top - v, v - body.bottom, 0),
+    ) < radius - 0.01)) return '내부 부품 몸체가 케이스 체결부와 겹칩니다.';
+  }
   const conflict = parts.find(p => p.face === part.face && p.id !== part.id &&
-    Math.hypot(p.u - part.u, p.v - part.v) < (p.keepout + part.keepout) / 2 + settings.partGap - 0.01);
+    Math.hypot(p.u - part.u, p.v - part.v) < (clearanceDiameter(p) + clearanceDiameter(part)) / 2 + settings.partGap - 0.01);
   if (conflict) return `다른 부품과 필요한 간격 ${mm(settings.partGap)}이 부족합니다.`;
+  if (body && parts.some(other => {
+    if (other.id === part.id || other.face !== part.face) return false;
+    const bounds = panelBody(other);
+    if (!bounds) return false;
+    const x = Math.max(bounds.left - body.right, body.left - bounds.right);
+    const y = Math.max(bounds.top - body.bottom, body.top - bounds.bottom);
+    return Math.hypot(Math.max(0, x), Math.max(0, y)) < settings.partGap - 0.01 ||
+      (x < -0.01 && y < -0.01);
+  })) return '케이스 내부에서 부품 몸체가 겹치거나 필요한 간격이 부족합니다.';
   return null;
 }
 
@@ -93,7 +118,7 @@ export function overlappingHoles(parts) {
   });
   for (const [i, a] of parts.entries()) {
     for (const b of parts.slice(i + 1)) {
-      if (a.face !== b.face) continue;
+      if (a.face !== b.face || a.hole <= 0 || b.hole <= 0) continue;
       const r = a.hole / 2;
       const s = b.hole / 2;
       const u = b.u - a.u;
@@ -118,7 +143,7 @@ export function overlappingHoles(parts) {
 
 export function edgeDistances(part, settings) {
   const d = faceSize(settings.enclosure, part.face);
-  const r = part.keepout / 2;
+  const r = clearanceDiameter(part) / 2;
   return {
     left: round1(d.width / 2 + part.u - r),
     right: round1(d.width / 2 - part.u - r),
@@ -132,7 +157,7 @@ export function nearestNeighbor(part, parts) {
   for (const p of parts) {
     if (part.id === p.id || part.face !== p.face) continue;
     const dist = Math.hypot(p.u - part.u, p.v - part.v);
-    const gap = dist - (p.keepout + part.keepout) / 2;
+    const gap = dist - (clearanceDiameter(p) + clearanceDiameter(part)) / 2;
     if (!best || gap < best.gap) best = { part: p, dist, gap: round1(gap) };
   }
   return best;
@@ -144,7 +169,7 @@ export function distribute(parts, face, axis, settings) {
   if (target.length < 2) return { parts, error: '해당 면에 부품이 2개 이상 있어야 합니다.' };
   const d = faceSize(settings.enclosure, face);
   const size = axis === 'u' ? d.width : d.height;
-  const total = target.reduce((sum, p) => sum + p.keepout, 0);
+  const total = target.reduce((sum, p) => sum + clearanceDiameter(p), 0);
   const free = size - settings.edgeClearance * 2 - total;
   const gap = free / (target.length + 1);
   if (gap < settings.partGap) {
@@ -153,8 +178,8 @@ export function distribute(parts, face, axis, settings) {
   let cursor = -size / 2 + settings.edgeClearance + gap;
   const changed = new Map();
   target.forEach(p => {
-    changed.set(p.id, round1(cursor + p.keepout / 2));
-    cursor += p.keepout + gap;
+    changed.set(p.id, round1(cursor + clearanceDiameter(p) / 2));
+    cursor += clearanceDiameter(p) + gap;
   });
   return { parts: parts.map(p => changed.has(p.id) ? { ...p, [axis]: changed.get(p.id) } : p), gap: round1(gap) };
 }

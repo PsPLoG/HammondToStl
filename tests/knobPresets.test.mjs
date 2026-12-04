@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { DEFAULT_PARTS, DEFAULT_SETTINGS } from '../src/presets.js';
 import { applyKnobPreset } from '../src/knobPresets.js';
 import { layoutIssues } from '../src/layout.js';
+import { setHardwarePreset, setKnobDiameter } from '../src/hardwarePresets.js';
 
 test('all six knob counts generate valid spaced templates for 1590B', () => {
   for (let count=1;count<=6;count++) {
@@ -25,4 +26,43 @@ test('unfittable templates never mutate existing layout', () => {
   const a=applyKnobPreset(6,DEFAULT_PARTS,settings);
   assert.ok(a.error);
   assert.equal(a.parts,DEFAULT_PARTS);
+});
+
+
+test('legacy 18.6 mm spacing fails with 19 mm knobs and presets preserve chosen hardware', () => {
+  const base = { id: 'a', type: 'potentiometer', face: 'top', u: -9.3, v: 0, hole: 7.5, keepout: 16 };
+  assert.equal(layoutIssues([base, { ...base, id: 'b', u: 9.3 }], { ...DEFAULT_SETTINGS, partGap: 0 }).length, 2);
+
+  const mini = setKnobDiameter(setHardwarePreset(base, 'pot9'), 14);
+  const result = applyKnobPreset(3, [mini], DEFAULT_SETTINGS);
+  const retained = result.parts.find(part => part.id === base.id);
+  assert.equal(retained.hardwareVariant, 'pot9');
+  assert.equal(retained.knobDiameter, 14);
+  assert.equal(retained.hole, 7);
+  assert.deepEqual(layoutIssues(result.parts, DEFAULT_SETTINGS), []);
+});
+
+test('inner pot footprints and unspecified momentary drills block fabrication', () => {
+  const pot = { id: 'a', type: 'potentiometer', face: 'top', u: 0, v: 0, hole: 7, keepout: 14, knobDiameter: 14 };
+  const row = [pot, { ...pot, id: 'b', v: 20 }];
+  assert.match(layoutIssues(row, DEFAULT_SETTINGS)[0].error, /몸체/);
+  assert.match(layoutIssues([{ ...pot, u: 15.5, v: -40.2 }], DEFAULT_SETTINGS)[0].error, /체결부/);
+
+  const momentary = setHardwarePreset({ id: 'foot', type: 'footswitch', face: 'top', u: 0, v: 0 }, 'momentary');
+  assert.match(layoutIssues([momentary], DEFAULT_SETTINGS)[0].error, /실측/);
+  assert.deepEqual(layoutIssues([{ ...momentary, hole: 12 }], DEFAULT_SETTINGS), []);
+});
+
+test('1590B templates keep centred rows, the reference triangle and aligned six-knob columns', () => {
+  const knobRows = count => {
+    const { parts } = applyKnobPreset(count, DEFAULT_PARTS, DEFAULT_SETTINGS);
+    const groups = Map.groupBy(parts.filter(part => part.type === 'potentiometer'), part => part.v);
+    return Array.from(groups.values(), row => row.map(part => part.u));
+  };
+  assert.deepEqual(knobRows(3), [[-17, 17], [0]]);
+  assert.deepEqual(knobRows(5).map(row => row.length), [2, 1, 2]);
+  const [first, second, third] = knobRows(6);
+  assert.deepEqual(first, second);
+  assert.deepEqual(second, third);
+  assert.equal(first[0], -first[1]);
 });

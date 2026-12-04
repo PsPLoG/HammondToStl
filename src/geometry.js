@@ -130,6 +130,7 @@ export function buildShell(preset, settings, parts = []) {
 
 function panelCutters(preset, settings, parts, onLid, cylinder) {
   return parts.flatMap(source => {
+    if (source.hole <= 0) return [];
     const { part, thickness } = partMount(source, settings);
     if ((part.face === 'lid') !== onLid) return [];
     const { position, rotation } = partWorld(part, preset, thickness);
@@ -275,7 +276,7 @@ export function buildArtwork(preset, parts, artwork, { preview = false, settings
     }
     const outline = roundedRectangle(preset.w - 1, preset.l - 1, preset.radius - 0.5);
     const panel = keep(CrossSection.ofPolygons([outline.getPoints(10).map(({ x, y }) => [x, y])], 'NonZero'));
-    const holes = parts.filter(part => part.face === 'top').map(part => {
+    const holes = parts.filter(part => part.face === 'top' && part.hole > 0).map(part => {
       const hole = keep(CrossSection.circle(part.hole / 2 + 0.4, 48));
       return keep(hole.translate([part.u, -part.v]));
     });

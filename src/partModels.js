@@ -137,7 +137,9 @@ function makePj612a(wall) {
 }
 
 export function hasPartReference(part) {
-  return part.type === 'led' || part.type === 'dcJack' || (part.type === 'audioJack' && part.jackType === 'box');
+  return (part.type === 'led' && (!part.hardwareVariant || part.hardwareVariant === 'led5')) ||
+    (part.type === 'dcJack' && (!part.hardwareVariant || part.hardwareVariant === 'dc022')) ||
+    (part.type === 'audioJack' && part.jackType === 'box');
 }
 
 export function makePartReference(part, preset, wall) {

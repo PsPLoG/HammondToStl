@@ -1,3 +1,5 @@
+import { PEDALPARTS_SOURCE } from './hardwarePresets.js';
+
 // Drill dimensions remain independent of the reference and imported CAD models.
 export const JACK_VARIANTS = Object.freeze({
   box: Object.freeze({
@@ -5,6 +7,18 @@ export const JACK_VARIANTS = Object.freeze({
     hole: 9.6, keepout: 19,
     source: 'https://wwwcmnip.3dcontentcentral.com/download-model.aspx?catalogid=171&id=3045911',
     note: '6.35 mm 금속 나사부와 너트, 납땜 단자가 있는 PJ-612A 계열 외형 참고 모델입니다. 원본 CAD는 3D ContentCentral 로그인 후 직접 연결할 수 있습니다.',
+  }),
+  'pedalparts-audio': Object.freeze({
+    id: 'pedalparts-audio', label: 'PedalParts 인풋 / 아웃풋 잭',
+    hole: 10, keepout: 16.38, body: [35.34, 16.38],
+    source: PEDALPARTS_SOURCE,
+    note: 'PedalParts 측면 도면 기준입니다.',
+  }),
+  'pedalparts-turtle': Object.freeze({
+    id: 'pedalparts-turtle', label: 'PedalParts 거북잭',
+    hole: 12, keepout: 20, body: [36, 20],
+    source: PEDALPARTS_SOURCE,
+    note: 'PedalParts 측면 도면 기준입니다.',
   }),
   'box-amphenol': Object.freeze({
     id: 'box-amphenol', label: '박스잭 · Amphenol ACJS-MHOM (실제 STEP)',

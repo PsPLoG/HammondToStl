@@ -17,6 +17,10 @@ import { buildShell, buildLid, buildArtwork, modelToSTL, export3MF, downloadBlob
 import { getFastenerLayout, getCornerWebs, interiorCompliance } from './fasteners.js';
 import { makePCB, sanitizePCB, movePCB, checkPCBLayout } from './pcb.js';
 import { applyKnobPreset } from './knobPresets.js';
+import {
+  DEFAULT_HARDWARE, HARDWARE_PRESETS, PEDALPARTS_SOURCE, clearanceDiameter,
+  hardwarePreset, knobDiameter, panelBody, setHardwarePreset, setKnobDiameter,
+} from './hardwarePresets.js';
 import { hasPartReference, makePartReference, partBoardCollisions } from './partModels.js';
 import { CAD_CATALOG, loadCatalogCad, loadLocalCad, makeMountedCadPart, checkImportedCadBoards } from './externalCad.js';
 import { JACK_VARIANTS, jackVariant, savedJackVariant, setJackVariant } from './jackVariants.js';
@@ -52,7 +56,8 @@ function sanitizeProject(json) {
   s.wall = clamp(Number(s.wall) || DEFAULT_SETTINGS.wall, 2, 5);
   s.lidThickness = clamp(Number(s.lidThickness) || DEFAULT_SETTINGS.lidThickness, 2.6, 6);
   s.edgeClearance = clamp(Number(s.edgeClearance) || DEFAULT_SETTINGS.edgeClearance, 1.5, 10);
-  s.partGap = clamp(Number(s.partGap) || DEFAULT_SETTINGS.partGap, 0, 10);
+  const partGap = Number(s.partGap);
+  s.partGap = clamp(Number.isFinite(partGap) ? partGap : DEFAULT_SETTINGS.partGap, 0, 10);
   s.magnetDiameter = clamp(Number(s.magnetDiameter) || DEFAULT_SETTINGS.magnetDiameter, 3, 8);
   s.magnetDepth = clamp(Number(s.magnetDepth) || DEFAULT_SETTINGS.magnetDepth, 1, 3.2);
   s.magnetTolerance = clamp(Number(s.magnetTolerance) || DEFAULT_SETTINGS.magnetTolerance, 0, 0.8);
@@ -61,10 +66,17 @@ function sanitizeProject(json) {
     let id = String(x.id || idGen());
     if (used.has(id)) id = idGen();
     used.add(id);
-    const defaultP = COMPONENTS[x.type];
-    const hole = clamp(Number(x.hole) || defaultP.hole, 1, 32);
-    const keepout = clamp(Number(x.keepout) || defaultP.keepout, hole, 45);
-    return { id, type: x.type, ...(x.type === 'audioJack' ? { jackType: savedJackVariant(x, json.version) } : {}), face: x.face, u: round1(Number(x.u) || 0), v: round1(Number(x.v) || 0), hole, keepout };
+    const variants = HARDWARE_PRESETS[x.type];
+    const hardwareVariant = variants && Object.hasOwn(variants, x.hardwareVariant) ? x.hardwareVariant : undefined;
+    const jackType = x.type === 'audioJack' ? savedJackVariant(x, json.version) : undefined;
+    const spec = hardwarePreset({ type: x.type, hardwareVariant });
+    const dimensions = JACK_VARIANTS[jackType] ?? spec ?? COMPONENTS[x.type];
+    const hole = dimensions.hole === 0 && !Number(x.hole)
+      ? 0 : clamp(Number(x.hole) || dimensions.hole, 1, 32);
+    const keepout = clamp(Number(x.keepout) || dimensions.keepout, hole, 45);
+    const knobDiameter = spec?.knobs?.includes(x.knobDiameter) ? x.knobDiameter : undefined;
+    return { id, type: x.type, hardwareVariant, knobDiameter, jackType, face: x.face,
+      u: round1(Number(x.u) || 0), v: round1(Number(x.v) || 0), hole, keepout };
   });
   const boardPreset = getPreset(s.enclosure);
   const usedBoards = new Set();
@@ -230,10 +242,10 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
       event.key === 'Home' ? 1 : preset.w;
     onArtworkChange({ width: round1(width) });
   };
-  const e = focused ? faceScreenClearances(focused, d) : null;
+  const e = focused ? faceScreenClearances({ ...focused, keepout: clearanceDiameter(focused) }, d) : null;
   const neighbor = focused ? nearestNeighbor(focused, parts) : null;
   const textSize = clamp(Math.min(d.width, d.height) * 0.105, 2.9, 4.2);
-  const r = focused ? focused.keepout / 2 : 0;
+  const r = focused ? clearanceDiameter(focused) / 2 : 0;
   return (
     <div className="diagram-wrap">
       <div className="diagram-intro"><MousePointer2 size={14} /> 드래그해 위치 지정 <span className="shortcut">Shift = 스냅 해제 · 방향키 이동</span></div>
@@ -306,8 +318,8 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
                 const dx = (target.u - focused.u)/neighbor.dist;
                 const dy = (target.v - focused.v)/neighbor.dist;
                 const ax = focused.u + dx*r, ay = focused.v + dy*r;
-                const bx = target.u - dx*neighbor.part.keepout/2;
-                const by = target.v - dy*neighbor.part.keepout/2;
+                const bx = target.u - dx*clearanceDiameter(neighbor.part)/2;
+                const by = target.v - dy*clearanceDiameter(neighbor.part)/2;
                 return <>
                   <line x1={ax} y1={ay} x2={bx} y2={by} className={neighbor.gap < settings.partGap ? 'measure-danger' : 'neighbor-line'} />
                   <text x={(ax+bx)/2} y={(ay+by)/2-2.6} textAnchor="middle" className={neighbor.gap < settings.partGap ? 'measure-danger-text' : 'neighbor-text'}>{neighbor.gap} mm</text>
@@ -323,12 +335,16 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
             const meta = COMPONENTS[p.type];
             const active = focused?.id === p.id;
             const invalid = invalidParts.has(p.id);
+            const body = panelBody(p);
+            const radius = clearanceDiameter(p) / 2;
             return <g key={p.id} onPointerDown={ev => startDrag(ev, p)} role="button" aria-label={`${meta.label} 선택 및 드래그`} className={`component-marker ${active ? 'selected' : ''}`}>
-              <circle cx={p.u} cy={p.v} r={p.keepout/2} fill={invalid ? '#ffe0df' : meta.color} fillOpacity={active ? 0.28 : 0.16} stroke={invalid ? '#de6660' : active ? '#1d8077' : '#849e9e'} strokeWidth={active ? 0.65 : 0.3} strokeDasharray={active ? '0' : '1.4 1.1'} />
+              <circle cx={p.u} cy={p.v} r={radius} fill={invalid ? '#ffe0df' : meta.color} fillOpacity={active ? 0.28 : 0.16} stroke={invalid ? '#de6660' : active ? '#1d8077' : '#849e9e'} strokeWidth={active ? 0.65 : 0.3} strokeDasharray={active ? '0' : '1.4 1.1'} />
+              {body && <rect x={body.left} y={body.top} width={body.right - body.left} height={body.bottom - body.top}
+                fill="none" stroke={invalid ? '#de6660' : '#638182'} strokeWidth=".3" strokeDasharray="1 .8" aria-label="내부 몸체 외곽" />}
               <circle cx={p.u} cy={p.v} r={p.hole/2} fill="#273b43" stroke={invalid ? '#ef555b' : active ? '#a8ef90' : '#fff'} strokeWidth={active || invalid ? 0.75 : 0.45} />
-              <circle cx={p.u} cy={p.v} r={Math.max(5, p.keepout/2)} fill="transparent" />
+              <circle cx={p.u} cy={p.v} r={Math.max(5, radius)} fill="transparent" />
               <text x={p.u} y={p.v+1.1} textAnchor="middle" fill="white" fontWeight="800" fontSize={Math.min(3.2, p.hole*0.43)} pointerEvents="none">{meta.short === 'FOOT' ? 'FS' : meta.short === 'TOGGLE' ? 'T' : meta.short.slice(0,2)}</text>
-              {active && <circle cx={p.u} cy={p.v} r={p.keepout/2 + 1.65} fill="none" stroke="#288b7e" strokeWidth=".35" strokeDasharray="1.1 1.2" pointerEvents="none" />}
+              {active && <circle cx={p.u} cy={p.v} r={radius + 1.65} fill="none" stroke="#288b7e" strokeWidth=".35" strokeDasharray="1.1 1.2" pointerEvents="none" />}
             </g>;
           })}
           {overlaps.filter(overlap => overlap.part.face === face).map(({ id, points }) =>
@@ -484,7 +500,7 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
         <meshBasicMaterial color={invalid ? '#ed233b' : selected ? '#baff78' : '#72c1b6'} transparent opacity={selected || invalid ? 1 : .56} depthWrite={false} />
       </mesh>
       {selected && <Html position={labelPosition} center zIndexRange={[10, 0]} style={{ pointerEvents: 'none' }}>
-        <div className="three-label">{COMPONENTS[source.type].short} <b>Ø {source.hole.toFixed(1)}</b></div>
+        <div className="three-label">{COMPONENTS[source.type].short} <b>{source.hole ? 'Ø ' + source.hole.toFixed(1) : '홀 실측 필요'}</b></div>
       </Html>}
     </group>;
   };
@@ -567,12 +583,15 @@ function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, on
   </div>;
 }
 
-function TopMenu({ settings, setSettings, face, onAdd, boards, selectedBoardId, onSelectBoard, onAddBoard, onRemoveBoard, onPreset }) {
+function TopMenu({ settings, setSettings, face, parts, onAdd, boards, selectedBoardId, onSelectBoard, onAddBoard, onRemoveBoard, onPreset }) {
   const [open, setOpen] = useState(null);
   const menuRef = useRef(null);
   const preset = getPreset(settings.enclosure);
   const mounts = getFastenerLayout(preset, settings);
   const specFit = interiorCompliance(preset, settings);
+  const knobPlans = useMemo(() => open === 'presets'
+    ? Array.from({ length: 6 }, (_, i) => applyKnobPreset(i + 1, parts, settings))
+    : [], [open, parts, settings]);
   useEffect(() => {
     const closeOutside = event => {
       if (menuRef.current && !menuRef.current.contains(event.target)) setOpen(null);
@@ -592,7 +611,7 @@ function TopMenu({ settings, setSettings, face, onAdd, boards, selectedBoardId, 
     if (patch.enclosure || patch.closure === 'screw') setOpen(null);
   };
   const addAndClose = type => { onAdd(type); setOpen(null); };
-  const presetAndClose = count => { onPreset(count); setOpen(null); };
+  const presetAndClose = result => { onPreset(result); setOpen(null); };
   const selectBoardAndClose = id => { onSelectBoard(id); setOpen(null); };
   return <nav className="top-navigation" ref={menuRef} aria-label="케이스 설계 도구">
     <div className="top-nav-track">
@@ -682,9 +701,21 @@ function TopMenu({ settings, setSettings, face, onAdd, boards, selectedBoardId, 
         </button>
         {open === 'presets' && <div className="top-menu-panel" id="menu-presets" role="region" aria-label="노브 프리셋">
 <div className="aside-head"><span className="section-eyebrow">04 / PRESETS</span><h2>노브 프리셋</h2>
-        <p>선택한 판의 포텐셔미터를 교체합니다. LED·잭·풋스위치 배치는 유지됩니다.</p></div>
+        <p>상판 노브를 중앙선에 맞춰 배치합니다. LED·잭·풋스위치 위치는 유지됩니다.</p></div>
       <div className="knob-presets">
-        {[1,2,3,4,5,6].map(count => <button key={count} onClick={() => presetAndClose(count)} title={count + '노브 자동 배치'}>{count}<small>노브</small></button>)}
+        {knobPlans.map((result, index) => {
+          const count = index + 1;
+          return <button key={count} type="button" disabled={!!result.error} onClick={() => presetAndClose(result)}
+            title={result.error ?? `위에서부터 ${result.rows.join(', ')}개`}>
+            <span className="knob-pattern" aria-hidden="true">
+              {result.rows?.map((length, row) => <span key={row}>
+                {Array.from({ length }, (_, column) => <i key={column} />)}
+              </span>)}
+            </span>
+            <span>{count} <small>노브</small></span>
+            {result.error && <small>배치 불가</small>}
+          </button>;
+        })}
       </div>
         </div>}
       </div>
@@ -719,6 +750,8 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
   const d = selected ? faceScreenClearances(selected, faceSize(settings.enclosure, selected.face)) : null;
   const next = selected ? nearestNeighbor(selected, parts) : null;
   const issue = selected ? issueForPart(selected, parts, settings) : null;
+  const spec = selected && hardwarePreset(selected);
+  const body = selected?.type === 'audioJack' ? jackVariant(selected).body : spec?.body;
   return <aside className="inspector">
     <div className="inspector-head"><span className="section-eyebrow">PROPERTIES</span><h2>속성 및 측정</h2></div>
     {!selected ? <div className="empty-inspector"><div className="empty-inspector-icon"><MousePointer2 size={25} /></div><h3>부품을 선택하세요</h3><p>2D 도면에서 부품을 클릭하면<br />좌표, 가공 치수, 벽 간격이 표시됩니다.</p><span>SELECT AN ELEMENT</span></div> : <div className="inspector-body">
@@ -739,10 +772,31 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
         <a href={jackVariant(selected).source} target="_blank" rel="noopener noreferrer" className="micro-help">제품 CAD / 원본 자료 확인하기 ↗</a>
         <p className="micro-help">타입 변경 시 관통 홀 Ø와 기본 간섭 범위가 함께 변경됩니다. 개인 실측 후 수정할 수 있습니다.</p>
       </div>}
+      {spec && <div className="inspector-section">
+        <h4><Box size={15} /> 부품 프리셋</h4>
+        <select aria-label="부품 프리셋" className="cad-select"
+          value={selected.hardwareVariant ?? DEFAULT_HARDWARE[selected.type]} onChange={event => {
+            onUpdate(selected.id, setHardwarePreset(selected, event.target.value));
+            onRemoveCad(selected.id);
+          }}>
+          {Object.entries(HARDWARE_PRESETS[selected.type]).map(([id, variant]) =>
+            <option key={id} value={id}>{variant.label}</option>)}
+        </select>
+        {spec.knobs && <label className="number-field"><span>외부 노브 지름</span>
+          <select className="cad-select" value={knobDiameter(selected)} onChange={event =>
+            onUpdate(selected.id, setKnobDiameter(selected, Number(event.target.value)))}>
+            {spec.knobs.map(diameter => <option key={diameter} value={diameter}>Ø {diameter} mm</option>)}
+          </select>
+        </label>}
+        <a href={PEDALPARTS_SOURCE} target="_blank" rel="noopener noreferrer" className="micro-help">PedalParts 치수 출처 ↗</a>
+      </div>}
+      {body && <p className="micro-help">{(spec?.sideView || selected.type === 'audioJack') ? '측면 도면' : '내부 몸체'} {body.join(' × ')} mm</p>}
       <div className="inspector-section"><h4><CircleDot size={15} /> 가공 지름</h4><div className="two-fields">
         <NumberField label="관통 홀 Ø" value={selected.hole} min={1} max={32} onCommit={hole => onUpdate(selected.id, { hole, keepout: Math.max(hole, selected.keepout) })} />
         <NumberField label="간섭 영역 Ø" value={selected.keepout} min={selected.hole} max={45} onCommit={keepout => onUpdate(selected.id, { keepout })} />
-      </div><p className="micro-help">간섭 영역은 너트·와셔·부품 몸체가 차지하는 공간입니다.</p></div>
+      </div><p className="micro-help">{selected.hole === 0
+        ? '내보내기 전에 실측한 홀 지름을 입력하세요.'
+        : '원형 간섭 영역과 상판 내부 몸체 외곽을 각각 검사합니다.'}</p></div>
       <div className="inspector-section"><h4><Box size={15} /> 3D 부품 모델</h4>
         {selected.type === 'audioJack' && selected.jackType === 'turtle' && !cadAssets[selected.id] &&
           <div className="cad-legacy-hint"><p className="micro-help">이 부품은 정확한 CAD가 연결되지 않아 3D에서 숨겨져 있습니다. 아래 버튼을 누르면 <b>다른 제품임을 명시한 실제 CAD 모델</b>로 전환할 수 있습니다.</p>
@@ -750,7 +804,7 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
             HOOYA 실물 6핀 잭 VRML 사용
           </button></div>}
         <p className="micro-help">STEP/STP, IGES/IGS, BREP, STL, OBJ, GLB, WRL/VRML 파일을 불러올 수 있습니다.</p>
-        {!cadAssets[selected.id] && selected.type === 'dcJack' && <p className="micro-help">기본 모델은 흰색 DC-022 2.1 mm 참고 모델입니다. <a href="https://www.taydaelectronics.com/datasheets/A-2237.pdf" target="_blank" rel="noopener noreferrer">치수 도면</a></p>}
+        {!cadAssets[selected.id] && selected.type === 'dcJack' && hasPartReference(selected) && <p className="micro-help">기본 모델은 흰색 DC-022 2.1 mm 참고 모델입니다. <a href="https://www.taydaelectronics.com/datasheets/A-2237.pdf" target="_blank" rel="noopener noreferrer">치수 도면</a></p>}
         {!cadAssets[selected.id] && !hasPartReference(selected) && <p className="micro-help">3D CAD 미연결: 부품 모형을 표시하지 않습니다. (홀은 그대로 표시)</p>}
         <select className="cad-select" value={cadAssets[selected.id]?.id || ''} disabled={!!cadLoading[selected.id]} onChange={event => event.target.value ? onCatalogCad(selected, event.target.value) : onRemoveCad(selected.id)}>
           <option value="">{hasPartReference(selected) ? '기본 참고 모델' : 'CAD 없음 — 3D 모형 숨김'}</option>
@@ -765,7 +819,7 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
         {cadAssets[selected.id] && <><p className="micro-help">선택: {cadAssets[selected.id].label}</p><p className="micro-help">외형: {cadAssets[selected.id].dimensions.map(n => n.toFixed(1)).join(' × ')} mm · 원본 좌표 기준</p><p className="micro-help">원본 CAD 좌표축 기준으로 장착 축과 패널 밖 돌출량을 조정하세요.</p><select className="cad-select" value={cadAssets[selected.id].axis} onChange={event => onAdjustCad(selected.id, { axis: event.target.value })}>{['+x','-x','+y','-y','+z','-z'].map(axis => <option key={axis} value={axis}>패널 바깥 방향: {axis}</option>)}</select><div className="two-fields"><NumberField label="바깥 돌출 mm" value={cadAssets[selected.id].outside} min={-60} max={60} onCommit={outside => onAdjustCad(selected.id,{outside})} /><NumberField label="가로 보정 mm" value={cadAssets[selected.id].offsetX} min={-60} max={60} onCommit={offsetX => onAdjustCad(selected.id,{offsetX})} /><NumberField label="세로 보정 mm" value={cadAssets[selected.id].offsetZ} min={-60} max={60} onCommit={offsetZ => onAdjustCad(selected.id,{offsetZ})} /><NumberField label="장착축 회전" value={cadAssets[selected.id].panelRotation ?? 0} min={-360} max={360} step={1} suffix="°" onCommit={panelRotation => onAdjustCad(selected.id,{panelRotation})} /></div><button type="button" onClick={() => onRemoveCad(selected.id)}>CAD 모델 연결 해제</button></>}
       </div>
       <div className="inspector-section"><h4><Ruler size={15} /> 벽과의 거리 <span>EDGE CLEARANCE</span></h4>
-        <div className="clearance-map"><div className="cleared top-gap">{d.top.toFixed(1)}</div><div className="h-clear"><span className="cleared">{d.left.toFixed(1)}</span><span className="center-indicator">Ø {selected.keepout.toFixed(1)}</span><span className="cleared">{d.right.toFixed(1)}</span></div><div className="cleared bottom-gap">{d.bottom.toFixed(1)}</div></div>
+        <div className="clearance-map"><div className="cleared top-gap">{d.top.toFixed(1)}</div><div className="h-clear"><span className="cleared">{d.left.toFixed(1)}</span><span className="center-indicator">Ø {clearanceDiameter(selected).toFixed(1)}</span><span className="cleared">{d.right.toFixed(1)}</span></div><div className="cleared bottom-gap">{d.bottom.toFixed(1)}</div></div>
         <div className="distance-legend">모든 수치는 부품 <b>간섭 영역의 끝</b> 기준 (mm)</div>
         {next && <div className="neighbor-stat"><span>가장 가까운 부품</span><strong className={next.gap < settings.partGap ? 'danger' : ''}>{next.gap.toFixed(1)} mm</strong></div>}
       </div>
@@ -881,33 +935,39 @@ export default function App() {
 
   // Autoload only exact, third-party STEP files. If a real CAD download fails,
   // keep the component hidden rather than rendering an invented placeholder.
-  const cadAutoRequested = useRef(new Set());
   const activeAutoCadRequest = useRef(new Map());
   useEffect(() => {
+    const partIds = new Set(parts.map(part => part.id));
+    for (const id of activeAutoCadRequest.current.keys()) {
+      if (!partIds.has(id)) activeAutoCadRequest.current.delete(id);
+    }
     for (const part of parts) {
-      const id = part.type === 'potentiometer' ? 'alpha-rv16af-41-15r1'
-        : part.type === 'footswitch' ? 'alpha-sf17020'
+      const variant = part.hardwareVariant ?? DEFAULT_HARDWARE[part.type];
+      const id = part.type === 'potentiometer' && variant === 'alpha' ? 'alpha-rv16af-41-15r1'
+        : part.type === 'footswitch' && variant === 'foot' ? 'alpha-sf17020'
         : part.type === 'audioJack' && part.jackType === 'box-amphenol' ? 'amphenol-acjs-mhom'
         : part.type === 'audioJack' && part.jackType === 'turtle-pj609ba' ? 'hooya-pj609ba' : null;
-      const requestKey = part.id + ':' + id;
-      // A changed model selection invalidates an earlier in-flight download.
-      activeAutoCadRequest.current.set(part.id, requestKey);
-      if (!id || cadAutoRequested.current.has(requestKey)) continue;
-      cadAutoRequested.current.add(requestKey);
+      if (activeAutoCadRequest.current.get(part.id)?.id === id) continue;
+      const request = { id };
+      activeAutoCadRequest.current.set(part.id, request);
+      if (!id) {
+        setCadLoading(previous => previous[part.id] ? { ...previous, [part.id]: false } : previous);
+        continue;
+      }
       setCadLoading(previous => ({ ...previous, [part.id]: true }));
       loadCatalogCad(part.type, id)
         .then(asset => {
-          if (activeAutoCadRequest.current.get(part.id) !== requestKey) return;
+          if (activeAutoCadRequest.current.get(part.id) !== request) return;
           setCadAssets(previous => previous[part.id] && previous[part.id].id !== id ? previous : { ...previous, [part.id]: asset });
           setCadErrors(previous => ({ ...previous, [part.id]: null }));
         })
         .catch(error => {
-          if (activeAutoCadRequest.current.get(part.id) !== requestKey) return;
+          if (activeAutoCadRequest.current.get(part.id) !== request) return;
           setCadErrors(previous => ({ ...previous, [part.id]: error.message }));
           setNotification({ text: '원본 CAD 다운로드 실패 (' + part.id + '): ' + error.message, tone: 'error' });
         })
         .finally(() => {
-          if (activeAutoCadRequest.current.get(part.id) === requestKey)
+          if (activeAutoCadRequest.current.get(part.id) === request)
             setCadLoading(previous => ({ ...previous, [part.id]: false }));
         });
     }
@@ -991,14 +1051,12 @@ export default function App() {
     setSelectedBoardId(null);
     notify('PCB를 삭제했습니다.');
   };
-  const setKnobPreset = count => {
-    const result = applyKnobPreset(count, parts, settings);
-    if (result.error) { notify(result.error, 'error'); return; }
+  const setKnobPreset = result => {
     setParts(result.parts);
     setSelectedId(result.parts.find(p => p.type === 'potentiometer' && p.face === 'top')?.id ?? null);
     setSelectedBoardId(null);
     setActiveFace('top');
-    notify(count + '노브 프리셋을 적용했습니다.');
+    notify(result.count + '노브 프리셋을 적용했습니다.');
   };
   const addPart = (type) => {
     const meta = COMPONENTS[type];
@@ -1016,7 +1074,7 @@ export default function App() {
   const duplicatePart = (id) => {
     const original = parts.find(p => p.id === id);
     if (!original) return;
-    const dup = findOpenSpot({ ...original, id: idGen(), u: original.u + original.keepout, v: original.v + 10 }, parts, settings);
+    const dup = findOpenSpot({ ...original, id: idGen(), u: original.u + clearanceDiameter(original), v: original.v + 10 }, parts, settings);
     setParts(list => [...list, dup]);
     selectPart(dup.id);
     notify('부품을 복제했습니다.');
@@ -1148,7 +1206,7 @@ export default function App() {
         </button>
       </div>
       </div>
-      <TopMenu settings={settings} setSettings={setSettings} face={activeFace} onAdd={addPart}
+      <TopMenu settings={settings} setSettings={setSettings} face={activeFace} parts={parts} onAdd={addPart}
         boards={boards} selectedBoardId={selectedBoardId} onSelectBoard={selectBoard}
         onAddBoard={addBoard} onRemoveBoard={removeBoard} onPreset={setKnobPreset} />
     </header>

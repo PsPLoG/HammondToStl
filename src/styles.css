@@ -328,9 +328,13 @@ button { -webkit-tap-highlight-color: transparent; }
 
 /* v0.3: PCB enclosure-fitting workflow and quick knob layouts */
 .knob-presets { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; }
-.knob-presets button { padding:11px 5px; border:1px solid #cfddd6; background:#f3fbf6; border-radius:8px; font-weight:800; font-size:17px; color:#2a7860; display:flex; align-items:baseline; justify-content:center; gap:4px; }
-.knob-presets button:hover { background:#dff3e8; border-color:#64ad8b; }
+.knob-presets button { padding:9px 5px; border:1px solid #cfddd6; background:#f3fbf6; border-radius:8px; font-weight:800; font-size:17px; color:#2a7860; display:grid; justify-items:center; align-content:start; gap:4px; }
+.knob-presets button:enabled:hover { background:#dff3e8; border-color:#64ad8b; }
+.knob-presets button:disabled { opacity:.65; }
 .knob-presets small { font-size:10px; font-weight:600; }
+.knob-pattern { min-height:36px; display:grid; align-content:center; gap:3px; }
+.knob-pattern > span { display:flex; justify-content:center; gap:5px; }
+.knob-pattern i { width:6px; height:6px; border:1px solid currentColor; border-radius:50%; background:#b2e3cc; }
 .add-board { display:flex; align-items:center; justify-content:center; gap:7px; border:1px solid #8dbfae; border-radius:9px; padding:11px 9px; width:100%; background:#e7f6ec; color:#2c7158; font-size:12px; font-weight:750; }
 .add-board:hover { background:#d5efdf; }
 .pcb-list { display:grid; gap:6px; margin-top:10px; }

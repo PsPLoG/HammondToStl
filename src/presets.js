@@ -17,17 +17,18 @@ export const FACES = [
 ];
 
 export const COMPONENTS = {
-  potentiometer: { label: '포텐셔미터', short: 'POT', hole: 7.5, keepout: 16.0, color: '#b2e76d', glyph: '◉', hint: '일반 6 mm 샤프트 예시' },
+  potentiometer: { label: '포텐셔미터', short: 'POT', hole: 7.5, keepout: 19.0, color: '#b2e76d', glyph: '◉', hint: 'Alpha RV16AF-41 참고 · 기본 노브 Ø19 mm' },
   audioJack: { label: '인풋 / 아웃풋 잭', short: 'JACK', hole: 9.6, keepout: 19.0, color: '#a3bcff', glyph: '◍', hint: '6.35 mm 오디오 잭 예시' },
   led: { label: 'LED', short: 'LED', hole: 5.0, keepout: 9.0, color: '#ffd381', glyph: '✳', hint: '5 mm 패널 LED 예시' },
   footswitch: { label: '풋스위치', short: 'FOOT', hole: 12.0, keepout: 25.0, color: '#ffad9b', glyph: '⊕', hint: '3PDT 풋스위치 예시' },
-  toggle: { label: '토글 스위치', short: 'TOGGLE', hole: 6.5, keepout: 14.0, color: '#c8b4f9', glyph: '⌁', hint: '미니 토글 예시' },
+  toggle: { label: '토글 스위치', short: 'TOGGLE', hole: 5.0, keepout: 10.35, color: '#c8b4f9', glyph: '⌁', hint: '미니 토글 예시' },
+  rotary: { label: '로터리 스위치', short: 'ROT', hole: 9, keepout: 19, color: '#dbb6ff', glyph: '◈', hint: 'PedalParts 3단 로터리' },
   dcJack: { label: 'DC 전원 잭', short: 'DC', hole: 12.0, keepout: 19.0, color: '#8cdbd0', glyph: '⏚', hint: '패널 DC 잭 예시' },
 };
 
 export const DEFAULT_PARTS = [
-  { id: 'pot-1', type: 'potentiometer', face: 'top', u: -15.2, v: -30, hole: 7.5, keepout: 16 },
-  { id: 'pot-2', type: 'potentiometer', face: 'top', u: 15.2, v: -30, hole: 7.5, keepout: 16 },
+  { id: 'pot-1', type: 'potentiometer', face: 'top', u: -15.2, v: -30, hole: 7.5, keepout: 19 },
+  { id: 'pot-2', type: 'potentiometer', face: 'top', u: 15.2, v: -30, hole: 7.5, keepout: 19 },
   { id: 'led-1', type: 'led', face: 'top', u: 0, v: 14, hole: 5, keepout: 9 },
   { id: 'foot-1', type: 'footswitch', face: 'top', u: 0, v: 36, hole: 12, keepout: 25 },
   { id: 'audio-1', type: 'audioJack', jackType: 'box', face: 'left', u: 0, v: 0, hole: 9.6, keepout: 19 },
