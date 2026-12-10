@@ -598,7 +598,7 @@ function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, on
 
 function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets, selectedBoardId, onSelectBoard, onAddBoard, onRemoveBoard, onPreset }) {
   const [open, setOpen] = useState(null);
-  const [knobVariant, setKnobVariant] = useState('');
+  const [knobVariant, setKnobVariant] = useState('auto');
   const menuRef = useRef(null);
   const preset = getPreset(settings.enclosure);
   const mounts = getFastenerLayout(preset, settings);
@@ -724,6 +724,7 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
         <p>선택한 판의 노브를 중앙선에 맞춰 배치합니다. 나머지 부품은 기존 위치를 유지합니다.</p></div>
       <label className="number-field"><span>포텐셔미터 타입</span>
         <select className="cad-select" value={knobVariant} onChange={event => setKnobVariant(event.target.value)}>
+          <option value="auto">자동 선택 · 기본 5·6노브는 공간에 맞춤</option>
           <option value="">기존 부품 타입 유지</option>
           {PEDALPARTS_POTS.map(key => <option key={key} value={key}>{HARDWARE_PRESETS.potentiometer[key].label}</option>)}
         </select>
@@ -731,14 +732,18 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
       <div className="knob-presets">
         {knobPlans.map((result, index) => {
           const count = index + 1;
+          const vertical = result.rowDepths
+            ? `위쪽 끝에서 ${result.rowDepths.map(mm).join(', ')}`
+            : result.rowPitch ? mm(result.rowPitch) : '한 줄';
           return <button key={count} type="button" onClick={() => presetAndClose(result)}
-            title={`위에서부터 ${result.rows.join(', ')}개 · 첫 줄 ${mm(result.firstRow)} · 가로 ${result.pitch ? mm(result.pitch) : '한 열'} · 세로 ${result.rowPitch ? mm(result.rowPitch) : '한 줄'}`}>
+            title={`위에서부터 ${result.rows.join(', ')}개 · 첫 줄 ${mm(result.firstRow)} · 가로 ${result.pitch ? mm(result.pitch) : '한 열'} · 세로 ${vertical}`}>
             <span className="knob-pattern" aria-hidden="true">
               {result.rows.map((length, row) => <span key={row}>
                 {Array.from({ length }, (_, column) => <i key={column} />)}
               </span>)}
             </span>
             <span>{count} <small>노브</small></span>
+            {result.automaticVariant && <small>{HARDWARE_PRESETS.potentiometer[result.automaticVariant].label}</small>}
           </button>;
         })}
       </div>
@@ -1140,6 +1145,8 @@ export default function App() {
     setActiveFace('top');
     if (result.needsAdjustment) {
       notify(`${result.count}노브 프리셋을 적용했습니다. 빨간색으로 표시된 부품의 간격을 조정하세요.`, 'error');
+    } else if (result.automaticVariant) {
+      notify(`${result.count}노브를 ${HARDWARE_PRESETS.potentiometer[result.automaticVariant].label}로 배치했습니다.`);
     } else {
       notify(result.count + '노브 프리셋을 적용했습니다.');
     }

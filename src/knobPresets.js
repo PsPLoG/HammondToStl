@@ -21,12 +21,12 @@ function orderedDistances(preferred, min, max, step = 1) {
   return [...values].sort((a, b) => Math.abs(a - preferred) - Math.abs(b - preferred));
 }
 
-function positionKnobs(pots, rows, pitch, rowPitch, firstRow, height) {
+function positionKnobs(pots, rows, pitch, rowPitch, firstRow, height, rowDepths) {
   let index = 0;
   return rows.flatMap((length, row) => Array.from({ length }, (_, column) => {
     const offset = column - (length - 1) / 2;
     return { ...pots[index++], u: Math.sign(offset) * round1(Math.abs(offset) * pitch),
-      v: round1(firstRow - height / 2 + row * rowPitch) };
+      v: round1((rowDepths?.[row] ?? firstRow + row * rowPitch) - height / 2) };
   }));
 }
 
@@ -38,6 +38,14 @@ export function applyKnobPreset(count, parts, settings, checkPosition = () => tr
   const usedIds = new Set(other.map(p=>p.id));
   const pot = COMPONENTS.potentiometer;
   const existing = parts.filter(p => p.type === 'potentiometer' && p.face === 'top');
+  if (variant === 'auto' && count >= 5) {
+    const standard = applyKnobPreset(count, parts, settings, checkPosition);
+    const usesStockPots = existing.every(part => !part.hardwareVariant && part.hole === pot.hole &&
+      part.keepout === pot.keepout && part.knobDiameter === undefined);
+    if (!standard.needsAdjustment || !usesStockPots) return standard;
+    const compact = applyKnobPreset(count, parts, settings, checkPosition, 'potDip');
+    return compact.needsAdjustment ? standard : { ...compact, automaticVariant: 'potDip' };
+  }
   const chosen = PEDALPARTS_POTS.includes(variant) ? variant : undefined;
   const common = existing[0]?.hardwareVariant;
   const fill = PEDALPARTS_POTS.includes(common) && existing.every(part => part.hardwareVariant === common) ? common : undefined;
@@ -74,6 +82,19 @@ export function applyKnobPreset(count, parts, settings, checkPosition = () => tr
     }
     return fixedFits.get(key);
   };
+
+  if (compact && count >= 5 && settings.enclosure === '1590B' && settings.mountingPanel === 'lid') {
+    // The side jacks occupy the middle of the closed lid. Split the rows
+    // around their bodies and leave the lower centre available to the switch.
+    const rows = count === 5 ? [2, 2, 1] : [2, 2, 2];
+    const rowDepths = [15.2, 64.2, count === 5 ? 98.2 : 82.2];
+    const pitch = 37;
+    const positioned = positionKnobs(pots, rows, pitch, 0, rowDepths[0], height, rowDepths);
+    const arranged = [...other, ...positioned];
+    if (positioned.every(part => !issueForPart(part, arranged, settings) && checkPosition(part))) {
+      return { parts: arranged, count, rows, layout: rows.join('·'), firstRow: rowDepths[0], pitch, rowDepths };
+    }
+  }
 
   for (const rows of ROW_PATTERNS[count]) {
     const columns = Math.max(...rows);

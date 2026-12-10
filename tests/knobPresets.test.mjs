@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_PARTS, DEFAULT_SETTINGS } from '../src/presets.js';
+import { DEFAULT_PARTS, DEFAULT_SETTINGS, getPreset } from '../src/presets.js';
 import { applyKnobPreset } from '../src/knobPresets.js';
 import { faceSize, layoutIssues } from '../src/layout.js';
 import { setHardwarePreset, setKnobDiameter } from '../src/hardwarePresets.js';
+import { checkHardwareCollisions, makeHardwarePlacementCheck } from '../src/hardwareCollisions.js';
 
 test('all six knob counts generate valid spaced templates for 1590B', () => {
   // Use the Studio's placement for a footswitch without a battery below it.
@@ -86,6 +87,37 @@ test('larger presets place every knob without moving non-knob hardware when clea
       DEFAULT_PARTS.filter(part => part.type !== 'potentiometer'));
     assert.ok(layoutIssues(result.parts, DEFAULT_SETTINGS).length);
   }
+});
+
+test('automatic 1590B five and six knob presets clear the fixed hardware on both panels', () => {
+  const preset = getPreset('1590B');
+  const fixed = DEFAULT_PARTS.filter(part => part.type !== 'potentiometer');
+  for (const mountingPanel of ['top', 'lid']) {
+    const settings = { ...DEFAULT_SETTINGS, mountingPanel };
+    const fits = makeHardwarePlacementCheck(DEFAULT_PARTS, [], preset, settings, {});
+    for (const count of [5, 6]) {
+      const result = applyKnobPreset(count, DEFAULT_PARTS, settings, fits, 'auto');
+      const knobs = result.parts.filter(part => part.type === 'potentiometer');
+      assert.equal(result.automaticVariant, 'potDip');
+      assert.equal(knobs.length, count);
+      assert.ok(knobs.every(part => part.hardwareVariant === 'potDip'));
+      assert.deepEqual(result.parts.filter(part => part.type !== 'potentiometer'), fixed);
+      assert.deepEqual(layoutIssues(result.parts, settings), []);
+      assert.deepEqual(checkHardwareCollisions(result.parts, [], preset, settings, {}), []);
+    }
+  }
+});
+
+test('automatic selection keeps custom hardware and explicit 16 mm choices', () => {
+  const custom = DEFAULT_PARTS.map(part => part.type === 'potentiometer'
+    ? setHardwarePreset(part, 'potSolder') : part);
+  const preserved = applyKnobPreset(6, custom, DEFAULT_SETTINGS, () => false, 'auto');
+  assert.equal(preserved.automaticVariant, undefined);
+  assert.equal(preserved.parts.find(part => part.id === 'pot-1').hardwareVariant, 'potSolder');
+  const explicit = applyKnobPreset(6, DEFAULT_PARTS, DEFAULT_SETTINGS, () => false, 'pot16');
+  assert.equal(explicit.automaticVariant, undefined);
+  assert.ok(explicit.parts.filter(part => part.type === 'potentiometer')
+    .every(part => part.hardwareVariant === 'pot16'));
 });
 
 test('1590B uses the saved 34 by 27 mm four-knob grid and keeps all other hardware in place', () => {
