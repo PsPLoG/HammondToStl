@@ -1,27 +1,40 @@
-import { ARTWORK_SAMPLE_SIZE, traceImageOutline, validImageOutline } from './artworkOutline.js';
+import { ARTWORK_SAMPLE_SIZE, MAX_ARTWORK_VERTICES, traceImageOutline, validImageOutline } from './artworkOutline.js';
+import { ARTWORK_PALETTE_METHODS, traceColorArtwork } from './artworkPalette.js';
 
 const DEFAULT_COLOR = '#e4aa48';
 export const ARTWORK_NOZZLES = [0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.8, 1];
 export const DEFAULT_ARTWORK_NOZZLE = 0.4;
+export const ARTWORK_RESOLUTIONS = [ARTWORK_SAMPLE_SIZE, 384, 192, 96];
+export const DEFAULT_ARTWORK_IMPORT = { colorLimit: 4, resolution: 384, paletteMethod: 'dominant' };
+
+export function artworkImportOptions(artwork) {
+  return {
+    colorLimit: artwork && !artwork.layers ? 1 : DEFAULT_ARTWORK_IMPORT.colorLimit,
+    resolution: artwork?.resolution ?? DEFAULT_ARTWORK_IMPORT.resolution,
+    paletteMethod: artwork?.paletteMethod ?? DEFAULT_ARTWORK_IMPORT.paletteMethod,
+  };
+}
 
 export function artworkColor(value) {
   return typeof value === 'string' && /^#[\da-f]{6}$/i.test(value) ? value : DEFAULT_COLOR;
 }
 
 function artworkAspect(artwork) {
-  return artwork.outline ? artwork.maskHeight / artwork.maskWidth : artwork.rows.length / artwork.rows[0].length;
+  return artwork.rows ? artwork.rows.length / artwork.rows[0].length : artwork.maskHeight / artwork.maskWidth;
 }
 
 export function artworkHeight(artwork) {
   return artwork.width * artworkAspect(artwork);
 }
 
+export function artworkMaxWidth(artwork, preset) {
+  return Math.min(preset.w - 2, (preset.l - 2) / artworkAspect(artwork));
+}
+
 export function fitArtwork(artwork, preset) {
-  const aspect = artworkAspect(artwork);
-  const maxWidth = Math.min(preset.w - 2, (preset.l - 2) / aspect);
-  const width = Math.min(maxWidth, Math.max(1, artwork.width));
-  const limitX = (preset.w - width) / 2 - 1;
-  const limitZ = (preset.l - width * aspect) / 2 - 1;
+  const width = Math.min(artworkMaxWidth(artwork, preset), Math.max(1, artwork.width));
+  const limitX = Math.max(0, (preset.w - width) / 2 - 1);
+  const limitZ = Math.max(0, (preset.l - width * artworkAspect(artwork)) / 2 - 1);
   return {
     ...artwork,
     width,
@@ -33,7 +46,14 @@ export function fitArtwork(artwork, preset) {
 export function sanitizeArtwork(raw, preset) {
   if (!raw) return null;
   let image;
-  if (validImageOutline(raw)) {
+  if (raw.layers !== undefined) {
+    const { layers, colors, maskWidth, maskHeight } = raw;
+    if (!Array.isArray(layers) || !layers.length || layers.length > 4 ||
+        !Array.isArray(colors) || colors.length !== layers.length ||
+        !layers.every(layer => layer && validImageOutline({ outline: layer.outline, maskWidth, maskHeight })) ||
+        layers.flatMap(layer => layer.outline).reduce((count, contour) => count + contour.length, 0) > MAX_ARTWORK_VERTICES * 2) return null;
+    image = { layers: layers.map(({ outline }) => ({ outline })), colors: colors.map(artworkColor), maskWidth, maskHeight };
+  } else if (validImageOutline(raw)) {
     const { outline, maskWidth, maskHeight } = raw;
     image = { outline, maskWidth, maskHeight };
     if (raw.vectorGroups) image.vectorGroups = raw.vectorGroups;
@@ -51,21 +71,23 @@ export function sanitizeArtwork(raw, preset) {
     v: Number(raw.v) || 0,
     relief: Math.min(2, Math.max(0.2, Number(raw.relief) || 0.6)),
     color: artworkColor(raw.color),
+    ...(ARTWORK_RESOLUTIONS.includes(raw.resolution) && { resolution: raw.resolution }),
+    ...(ARTWORK_PALETTE_METHODS.includes(raw.paletteMethod) && { paletteMethod: raw.paletteMethod }),
     nozzle: ARTWORK_NOZZLES.includes(Number(raw.nozzle)) ? Number(raw.nozzle) : DEFAULT_ARTWORK_NOZZLE,
     thinMode: ['warn', 'hide', 'thicken'].includes(raw.thinMode) ? raw.thinMode : raw.hideThin === true ? 'hide' : 'warn',
   }, preset);
 }
 
-export async function readArtwork(file, preset) {
+export async function readArtwork(file, preset, { colorLimit, resolution, paletteMethod } = DEFAULT_ARTWORK_IMPORT) {
   if (!/\.(png|jpe?g|webp|svg)$/i.test(file.name) || file.size > 10 * 1024 * 1024) {
     throw new Error('10 MB 이하의 PNG, JPG, WebP 또는 SVG를 선택하세요.');
   }
   const width = Math.min(30, preset.w * 0.6);
-  if (/\.svg$/i.test(file.name)) {
+  if (colorLimit === 1 && /\.svg$/i.test(file.name)) {
     try {
       const { readVectorArtwork } = await import('./artworkVector.js');
       const vector = readVectorArtwork(await file.text());
-      const artwork = vector && sanitizeArtwork({ ...vector, width }, preset);
+      const artwork = vector && sanitizeArtwork({ ...vector, width, resolution, paletteMethod }, preset);
       if (artwork) return artwork;
     } catch {
       // A browser-renderable SVG may use features outside the vector subset.
@@ -76,15 +98,17 @@ export async function readArtwork(file, preset) {
     const image = new Image();
     image.src = url;
     await image.decode();
-    const scale = ARTWORK_SAMPLE_SIZE / Math.max(image.naturalWidth, image.naturalHeight);
+    const scale = resolution / Math.max(image.naturalWidth, image.naturalHeight);
+    const samplingScale = colorLimit === 1 ? scale : Math.min(1, scale);
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * samplingScale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * samplingScale));
     const context = canvas.getContext('2d');
     context.imageSmoothingQuality = 'high';
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    const traced = traceImageOutline(context.getImageData(0, 0, canvas.width, canvas.height));
-    const artwork = traced && sanitizeArtwork({ ...traced, width }, preset);
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+    const traced = colorLimit === 1 ? traceImageOutline(pixels) : traceColorArtwork(pixels, paletteMethod);
+    const artwork = traced && sanitizeArtwork({ ...traced, width, resolution, paletteMethod }, preset);
     if (!artwork) throw new Error('이미지에서 인쇄할 도형을 찾지 못했습니다.');
     return artwork;
   } finally {
@@ -150,6 +174,11 @@ export function artworkContours(artwork, smooth = false) {
 }
 
 export function artworkSourcePaths(source) {
+  if (source.layers) {
+    return source.layers.flatMap(({ outline }, colorIndex) => artworkSourcePaths({
+      outline, maskWidth: source.maskWidth, maskHeight: source.maskHeight,
+    }).map(path => ({ ...path, colorIndex })));
+  }
   const contours = artworkContours({ ...source, width: 1, u: 0, v: 0 });
   let index = 0;
   const groups = source.vectorGroups ?? [{ count: contours.length, evenOdd: Boolean(source.outline) }];

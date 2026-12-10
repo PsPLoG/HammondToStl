@@ -26,7 +26,8 @@ import { CAD_CATALOG, loadCatalogCad, loadLocalCad, makeMountedCadPart } from '.
 import { checkHardwareCollisions, makeHardwarePlacementCheck } from './hardwareCollisions.js';
 import { JACK_VARIANTS, jackVariant, savedJackVariant, setJackVariant } from './jackVariants.js';
 import { previewCameraPose } from './previewTransforms.js';
-import { ARTWORK_NOZZLES, artworkHeight, artworkSourcePaths, fitArtwork, readArtwork, sanitizeArtwork } from './artwork.js';
+import { ARTWORK_NOZZLES, ARTWORK_RESOLUTIONS, DEFAULT_ARTWORK_IMPORT, artworkHeight, artworkImportOptions, artworkMaxWidth, artworkSourcePaths, fitArtwork, readArtwork, sanitizeArtwork } from './artwork.js';
+import { keepArtworkColors } from './artworkPalette.js';
 import { useMeshPreview } from './useMeshPreview.js';
 import { faceScreenClearances, lidDatumHeight, lidDatumScreenY } from './faceReference.js';
 import './styles.css';
@@ -98,8 +99,13 @@ function NumberField({ label, value, onCommit, min = -999, max = 999, step = 0.1
   useEffect(() => setDraft(String(value)), [value]);
   const commit = () => {
     const n = Number(draft);
-    if (Number.isFinite(n) && draft.trim() !== '') onCommit(round1(clamp(n, min, max)));
-    else setDraft(String(value));
+    if (!Number.isFinite(n) || draft.trim() === '') {
+      setDraft(String(value));
+      return;
+    }
+    const next = round1(clamp(n, min, max));
+    setDraft(String(next));
+    onCommit(next);
   };
   return (
     <label className="number-field">
@@ -130,10 +136,10 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
   const d = faceSize(settings.enclosure, face);
   const depthDirection = settings.mountingPanel === 'lid' ? -1 : 1;
   const preset = getPreset(settings.enclosure);
-  const { rows, outline, maskWidth, maskHeight, vectorGroups } = artwork ?? {};
-  const sourcePaths = useMemo(() => (rows || outline) ?
-    artworkSourcePaths({ rows, outline, maskWidth, maskHeight, vectorGroups }) : [],
-  [rows, outline, maskWidth, maskHeight, vectorGroups]);
+  const { rows, outline, maskWidth, maskHeight, vectorGroups, layers } = artwork ?? {};
+  const sourcePaths = useMemo(() => (rows || outline || layers) ?
+    artworkSourcePaths({ rows, outline, maskWidth, maskHeight, vectorGroups, layers }) : [],
+  [rows, outline, maskWidth, maskHeight, vectorGroups, layers]);
   const shownArtwork = artworkDrag ?? artwork;
   const exactArtwork = artworkDrag ? null : artworkPreview;
   const artworkHalfHeight = shownArtwork ? artworkHeight(shownArtwork) / 2 : 0;
@@ -201,7 +207,8 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     if (!drag || drag.pointerId !== e.pointerId) return;
     const p = toLocal(e);
     if (drag.kind === 'artwork') {
-      setArtworkDrag(artworkDragPosition(drag, p));
+      drag.latest = artworkDragPosition(drag, p);
+      setArtworkDrag(drag.latest);
       return;
     }
     if (drag.kind === 'board') {
@@ -219,11 +226,12 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     onMove(drag.id, { u: moved.u, v: moved.v });
   };
   const endDrag = event => {
+    if (event.type === 'lostpointercapture' && event.target !== event.currentTarget) return;
     const drag = dragging.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
     dragging.current = null;
     if (drag.kind === 'artwork') {
-      const next = event.type === 'pointerup' && artworkDragPosition(drag, toLocal(event));
+      const next = event.type === 'pointerup' ? artworkDragPosition(drag, toLocal(event)) : drag.latest;
       if (next) onArtworkChange({ u: next.u, v: next.v, width: next.width });
       setArtworkDrag(null);
     }
@@ -274,11 +282,13 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
                 <title>드래그 또는 방향키로 이미지 이동</title>
               </rect>
               {exactArtwork ? <g pointerEvents="none">
-                {exactArtwork.path && <path aria-label="가공 이미지" d={exactArtwork.path} fill={artwork.color} fillRule="evenodd" />}
+                {exactArtwork.layers.map(({ path, colorIndex }) => <path key={colorIndex} aria-label="가공 이미지"
+                  d={path} fill={artwork.colors?.[colorIndex] ?? artwork.color} fillRule="evenodd" />)}
                 {exactArtwork.thinPath && <path aria-label="노즐보다 가는 영역" d={exactArtwork.thinPath} fill="#d32232" fillRule="evenodd" />}
-              </g> : <g aria-label="가공 이미지 배치" pointerEvents="none" fill={artwork.color}
+              </g> : <g aria-label="가공 이미지 배치" pointerEvents="none"
                 transform={`translate(${shownArtwork.u} ${shownArtwork.v}) scale(${shownArtwork.width})`}>
-                {sourcePaths.map(({ path, fillRule }, index) => <path key={index} d={path} fillRule={fillRule} />)}
+                {sourcePaths.map(({ path, fillRule, colorIndex }, index) => <path key={index}
+                  d={path} fill={artwork.colors?.[colorIndex] ?? artwork.color} fillRule={fillRule} />)}
               </g>}
           </g>}
           {face === 'top' && boards.map(board => {
@@ -366,7 +376,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
         </g>}
         {face === 'top' && shownArtwork && <g className="artwork-resize-handle" tabIndex={0}
           role="slider" aria-label="가공 이미지 너비 조절" aria-valuemin={1}
-          aria-valuemax={fitArtwork({ ...artwork, width: preset.w }, preset).width} aria-valuenow={shownArtwork.width}
+          aria-valuemax={artworkMaxWidth(artwork, preset)} aria-valuenow={shownArtwork.width}
           aria-valuetext={`${round1(shownArtwork.width)} mm`}
           transform={`translate(${shownArtwork.u + shownArtwork.width / 2} ${shownArtwork.v + artworkHalfHeight})`}
           onPointerDown={e => startArtworkDrag(e, true)} onKeyDown={resizeArtworkWithKey}>
@@ -472,7 +482,6 @@ function HoleOverlap({ overlap, preset, settings, lidOffset }) {
 }
 
 function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, onFace, boards, selectedBoardId, onBoardSelect, showCornerFill, showParts, cadAssets, artwork, showArtworkWarning, wire, overlaps, invalidParts }) {
-  const artworkGeometry = model?.artwork?.mesh?.geometry;
   if (!model?.shell || !model?.lid) return null;
   const onLid = settings.mountingPanel === 'lid';
   const lidOffset = settings.exploded ? -14 : 0;
@@ -529,9 +538,9 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
         roughness={.6} metalness={.12} transparent opacity={.94} side={THREE.DoubleSide} />
     </mesh>)}
     {artwork && (!onLid || settings.showLid) && <group position={[0, onLid ? lidOffset : 0, 0]}>
-      {artworkGeometry && <mesh name="panel-artwork" geometry={artworkGeometry}>
-        <meshStandardMaterial color={artwork.color} roughness={0.7} />
-      </mesh>}
+      {model.artwork?.layers.map(({ mesh, colorIndex }) => <mesh key={colorIndex} name="panel-artwork" geometry={mesh.geometry}>
+        <meshStandardMaterial color={artwork.colors?.[colorIndex] ?? artwork.color} roughness={0.7} />
+      </mesh>)}
       {showArtworkWarning && model.artwork?.thinPath &&
         <ArtworkWarning path={model.artwork.path} thinPath={model.artwork.thinPath} preset={preset} onLid={onLid}
           height={onLid ? -settings.lidThickness - artwork.relief : preset.h + artwork.relief} />}
@@ -893,6 +902,9 @@ export default function App() {
   const [parts, setParts] = useState(() => initial?.parts ?? DEFAULT_PARTS.map(p => ({ ...p })));
   const [boards, setBoards] = useState(() => initial?.boards ?? []);
   const [artworkDraft, setArtwork] = useState(() => initial?.artwork ?? null);
+  const [artworkImport, setArtworkImport] = useState(() => artworkImportOptions(initial?.artwork));
+  const [artworkOriginal, setArtworkOriginal] = useState(null);
+  const [artworkLoading, setArtworkLoading] = useState(false);
   const [showThickenWarning, setShowThickenWarning] = useState(false);
   const artworkInput = useRef(null);
   const artworkRequest = useRef(0);
@@ -909,6 +921,9 @@ export default function App() {
   const fileRef = useRef(null);
   const preset = getPreset(settings.enclosure);
   const artwork = useMemo(() => artworkDraft && fitArtwork(artworkDraft, preset), [artworkDraft, preset]);
+  const artworkWidthLimit = artwork ? artworkMaxWidth(artwork, preset) : 0;
+  const artworkXLimit = artwork ? Math.max(0, (preset.w - artwork.width) / 2 - 1) : 0;
+  const artworkZLimit = artwork ? Math.max(0, (preset.l - artworkHeight(artwork)) / 2 - 1) : 0;
   const artworkFillsWidth = artwork && preset.w - 2 - artwork.width < 1e-6;
   const artworkFillsHeight = artwork && preset.l - 2 - artworkHeight(artwork) < 1e-6;
   const pcbIssues = useMemo(() => checkPCBLayout(boards, preset, settings, getFastenerLayout(preset, settings)), [boards, preset, settings]);
@@ -1014,29 +1029,51 @@ export default function App() {
     }
   }, [parts]);
 
-  const addArtwork = async event => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
+  const importArtwork = async (file, options, previousSource) => {
     const request = ++artworkRequest.current;
+    setArtworkLoading(true);
     try {
-      const next = await readArtwork(file, preset);
+      const next = await readArtwork(file, preset, options);
       if (request !== artworkRequest.current) return;
+      setArtworkOriginal({ file, options, colors: next.colors });
       setArtwork(previous => previous ? fitArtwork({
         ...next, width: previous.width, u: previous.u, v: previous.v,
         relief: previous.relief, color: previous.color,
+        ...(next.colors && previous.colors && previousSource?.colors && {
+          colors: keepArtworkColors(next.colors, previousSource.colors, previous.colors),
+        }),
         nozzle: previous.nozzle, thinMode: previous.thinMode,
       }, preset) : next);
       setActiveFace('top');
-      notify('이미지를 추가했습니다.');
+      notify(previousSource ? '이미지 설정을 적용했습니다.' : '이미지를 추가했습니다.');
     } catch (error) {
-      if (request === artworkRequest.current) notify(error.message, 'error');
+      if (request === artworkRequest.current) {
+        if (previousSource) setArtworkImport(previousSource.options);
+        notify(error.message, 'error');
+      }
+    } finally {
+      if (request === artworkRequest.current) setArtworkLoading(false);
     }
+  };
+  const addArtwork = event => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (file) importArtwork(file, artworkImport);
+  };
+  const updateArtworkImport = patch => {
+    const options = { ...artworkImport, ...patch };
+    setArtworkImport(options);
+    if (artworkOriginal) importArtwork(artworkOriginal.file, options, artworkOriginal);
   };
   const replaceArtwork = patch => setArtwork(previous => previous &&
     fitArtwork({ ...fitArtwork(previous, preset), ...patch }, preset));
-  const removeArtwork = () => {
+  const clearArtworkSource = () => {
     ++artworkRequest.current;
+    setArtworkOriginal(null);
+    setArtworkLoading(false);
+  };
+  const removeArtwork = () => {
+    clearArtworkSource();
     setArtwork(null);
   };
 
@@ -1047,8 +1084,8 @@ export default function App() {
   }, [settings, parts, boards, artwork]);
 
   const artworkSourceKey = useMemo(() => artwork && JSON.stringify([
-    artwork.rows, artwork.outline, artwork.maskWidth, artwork.maskHeight, artwork.vectorGroups,
-  ]), [artwork?.rows, artwork?.outline, artwork?.maskWidth, artwork?.maskHeight, artwork?.vectorGroups]);
+    artwork.rows, artwork.outline, artwork.maskWidth, artwork.maskHeight, artwork.vectorGroups, artwork.layers,
+  ]), [artwork?.rows, artwork?.outline, artwork?.maskWidth, artwork?.maskHeight, artwork?.vectorGroups, artwork?.layers]);
   const cuts = useMemo(() => parts.map(({ face, u, v, hole }) => ({ face, u, v, hole })), [parts]);
   const topCuts = useMemo(() => cuts.filter(part => part.face === 'top'), [cuts]);
   const caseKey = JSON.stringify({
@@ -1071,8 +1108,7 @@ export default function App() {
   const model = {
     shell: casePreview?.mountingPanel === settings.mountingPanel ? casePreview.shell : null,
     lid: casePreview?.mountingPanel === settings.mountingPanel ? casePreview.lid : null,
-    artwork: artworkPreview ?? (artwork && graphicPreview?.enclosure === preset.code && graphicPreview.mountingPanel === settings.mountingPanel &&
-      (settings.mountingPanel !== 'lid' || graphicPreview.lidThickness === settings.lidThickness) ? graphicPreview.artwork : null),
+    artwork: artworkPreview,
     error: (casePreview?.key === caseKey && casePreview.error) || (graphicPreview?.key === graphicKey && graphicPreview.error),
   };
 
@@ -1149,9 +1185,10 @@ export default function App() {
     if (!file) return;
     try {
       const json = sanitizeProject(JSON.parse(await file.text()));
-      ++artworkRequest.current;
+      clearArtworkSource();
       clearProjectCad();
       setArtwork(json.artwork);
+      setArtworkImport(artworkImportOptions(json.artwork));
       setSettings(json.settings); setParts(json.parts); setBoards(json.boards); setActiveFace('top'); setSelectedId(null); setSelectedBoardId(null);
       notify('프로젝트를 불러왔습니다.');
     } catch {
@@ -1166,6 +1203,7 @@ export default function App() {
     setParts(DEFAULT_PARTS.map(p => ({ ...p })));
     setBoards([]); setSelectedBoardId(null);
     removeArtwork();
+    setArtworkImport(DEFAULT_ARTWORK_IMPORT);
     setActiveFace('top'); setSelectedId('foot-1');
     notify('기본 설계를 복원했습니다.');
   };
@@ -1194,23 +1232,25 @@ export default function App() {
     if (issues.length) { notify('간섭 오류를 먼저 해결해 주세요.', 'error'); return; }
     setBusy(true);
     window.setTimeout(async () => {
-      let shell = null, lid = null, relief = null;
+      let shell = null, lid = null, relief = [];
       try {
         shell = await buildShell(preset, settings, parts);
         lid = await buildLid(preset, settings, parts);
         if (artwork) {
           const graphic = await buildArtwork(preset, parts, artwork, { settings });
           if (graphic.clipped) throw new Error('이미지가 모두 잘렸습니다. 가공할 판에서 이미지 위치나 너비를 바꿔 주세요.');
-          relief = graphic.mesh;
+          relief = graphic.layers.map(({ mesh, colorIndex }) => ({ mesh,
+            colorIndex: artwork.layers ? colorIndex : undefined, color: artwork.colors?.[colorIndex] ?? artwork.color }));
         }
-        export3MF(shell, lid, 'pedalform_' + settings.enclosure, relief, artwork?.color, settings.mountingPanel);
-        notify(relief ? '3MF를 다운로드했습니다. Bambu Studio에서 Artwork 파트의 필라멘트를 지정하세요.' :
+        export3MF(shell, lid, 'pedalform_' + settings.enclosure, relief, null, settings.mountingPanel);
+        notify(relief.length ? '3MF를 다운로드했습니다. Bambu Studio에서 각 Artwork 파트의 필라멘트를 지정할 수 있습니다.' :
           artwork ? '3MF를 다운로드했습니다. 노즐 기준보다 가는 이미지 전체를 제외했습니다.' :
             'Bambu Studio용 3MF를 다운로드했습니다.', 'success');
       } catch (error) {
         notify('3MF 오류: ' + error.message, 'error');
       } finally {
-        shell?.geometry.dispose(); lid?.geometry.dispose(); relief?.geometry.dispose();
+        shell?.geometry.dispose(); lid?.geometry.dispose();
+        relief.forEach(({ mesh }) => mesh.geometry.dispose());
         setBusy(false);
       }
     }, 50);
@@ -1256,7 +1296,7 @@ export default function App() {
         <button className="top-btn subtle" onClick={reset} title="초기화"><RotateCcw size={16} /> <span>초기화</span></button>
         <button className="top-btn subtle" onClick={() => fileRef.current?.click()} title="프로젝트 불러오기"><Upload size={16} /> <span>불러오기</span></button>
         <button className="top-btn subtle" onClick={saveJson} title="프로젝트 저장"><Save size={16} /> <span>설계 저장</span></button>
-        <button className="top-btn subtle" disabled={busy || issues.length > 0} onClick={exportBambu} title="Bambu Studio용 3MF 내보내기"><FileDown size={16}/> 3MF 다운로드</button>
+        <button className="top-btn subtle" disabled={busy || artworkLoading || issues.length > 0} onClick={exportBambu} title="Bambu Studio용 3MF 내보내기"><FileDown size={16}/> 3MF 다운로드</button>
         <button className="top-btn primary" disabled={busy || issues.length > 0} onClick={exportAll} title={issues.length ? '간섭 오류 해결 후 사용 가능' : 'STL ZIP 내보내기'}>
           <Download size={17} /> {busy ? '생성 중...' : 'STL 다운로드'}
         </button>
@@ -1285,8 +1325,25 @@ export default function App() {
             </div>
             <div className="editor-tools"><span className="tool-label">AUTO LAYOUT</span><button onClick={() => autoSpace('u')} title="간섭 영역 기준 가로 균등 배치"><MoveHorizontal size={16} /> 가로 균등</button><button onClick={() => autoSpace('v')} title="간섭 영역 기준 세로 균등 배치"><MoveVertical size={16} /> 세로 균등</button>
               <input type="file" ref={artworkInput} accept=".png,.jpg,.jpeg,.webp,.svg" aria-label="가공 이미지 파일" onChange={addArtwork} hidden />
-              <button onClick={() => artworkInput.current?.click()}><ImagePlus size={16} />{artwork ? '이미지 교체' : '이미지 추가'}</button>
               <button className={`guides-toggle ${settings.showDimensions ? 'active' : ''}`} onClick={() => setSettings(s => ({ ...s, showDimensions: !s.showDimensions }))} title="거리 가이드 표시 전환">{settings.showDimensions ? <Eye size={16} /> : <EyeOff size={16} />}</button>
+            </div>
+            <div className="editor-tools" role="group" aria-label="이미지 가져오기">
+              <button type="button" disabled={artworkLoading} onClick={() => artworkInput.current?.click()}><ImagePlus size={16} />{artwork ? '이미지 교체' : '이미지 추가'}</button>
+              <select aria-label="이미지 색상 모드" value={artworkImport.colorLimit} disabled={artworkLoading}
+                onChange={event => updateArtworkImport({ colorLimit: Number(event.target.value) })}>
+                <option value={4}>최대 4색</option><option value={1}>단색</option>
+              </select>
+              <select aria-label="이미지 해상도" title="윤곽을 추출할 이미지의 긴 변" value={artworkImport.resolution} disabled={artworkLoading}
+                onChange={event => updateArtworkImport({ resolution: Number(event.target.value) })}>
+                {ARTWORK_RESOLUTIONS.map(resolution => <option key={resolution} value={resolution}>최대 {resolution} px</option>)}
+              </select>
+              <select aria-label="색 추출 알고리즘" value={artworkImport.paletteMethod} disabled={artworkLoading || artworkImport.colorLimit === 1}
+                onChange={event => updateArtworkImport({ paletteMethod: event.target.value })}>
+                <option value="dominant">대표색 우선</option>
+                <option value="medianCut">미디언 컷</option>
+                <option value="kMeans">K-평균</option>
+              </select>
+              {artworkLoading && <span className="tool-label" role="status">이미지 처리 중</span>}
             </div>
             <FaceDiagram settings={settings} parts={parts} face={activeFace} selectedId={selectedId} onSelect={selectPart} onMove={updatePart} showGuides={settings.showDimensions} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} onBoardMove={dragBoard} artwork={artwork} artworkPreview={artworkPreview} onArtworkChange={replaceArtwork} overlaps={overlaps} invalidParts={invalidParts} />
             <div className="panel-footnote"><span>{faceLabel(activeFace, settings)} / {currentParts.length}개 부품</span><span className="mono">{faceSize(settings.enclosure, activeFace).width.toFixed(1)} × {faceSize(settings.enclosure, activeFace).height.toFixed(1)} mm</span></div>
@@ -1301,11 +1358,17 @@ export default function App() {
         {artwork && <section className="artwork-controls" aria-label="가공 이미지 설정">
           <div className="artwork-heading"><strong>{faceLabel('top', settings)} 이미지</strong><button type="button" onClick={removeArtwork}><Trash2 size={15} /> 이미지 삭제</button></div>
           <div className="artwork-fields">
-            <NumberField label="이미지 너비" value={round1(artwork.width)} min={1} max={preset.w} onCommit={width => replaceArtwork({ width })} />
-            <NumberField label="이미지 중심 X" value={round1(artwork.u)} onCommit={u => replaceArtwork({ u })} />
-            <NumberField label="이미지 중심 Z" value={round1(artwork.v)} onCommit={v => replaceArtwork({ v })} />
+            <NumberField label="이미지 너비" value={round1(artwork.width)} min={Math.min(1, artworkWidthLimit)} max={artworkWidthLimit} onCommit={width => replaceArtwork({ width })} />
+            <NumberField label="이미지 중심 X" value={round1(artwork.u)} min={-artworkXLimit} max={artworkXLimit} onCommit={u => replaceArtwork({ u })} />
+            <NumberField label="이미지 중심 Z" value={round1(artwork.v)} min={-artworkZLimit} max={artworkZLimit} onCommit={v => replaceArtwork({ v })} />
             <NumberField label="양각 높이" value={artwork.relief} min={0.2} max={2} onCommit={relief => replaceArtwork({ relief })} />
-            <label className="artwork-color">이미지 색상 <input type="color" value={artwork.color} onChange={event => replaceArtwork({ color: event.target.value })} /></label>
+            {artwork.colors ? artwork.colors.map((color, index) => <label key={index} className="artwork-color">이미지 색상 {index + 1}
+              <input type="color" value={color} onChange={event => {
+                const colors = [...artwork.colors];
+                colors[index] = event.target.value;
+                replaceArtwork({ colors });
+              }} />
+            </label>) : <label className="artwork-color">이미지 색상 <input type="color" value={artwork.color} onChange={event => replaceArtwork({ color: event.target.value })} /></label>}
             <label className="artwork-select">노즐 지름 <select value={artwork.nozzle} onChange={event => replaceArtwork({ nozzle: Number(event.target.value) })}>
               {ARTWORK_NOZZLES.map(diameter => <option key={diameter} value={diameter}>{diameter} mm</option>)}
             </select></label>
@@ -1316,6 +1379,7 @@ export default function App() {
             </select></label>
           </div>
           <p>2D 도면에서 이미지 위쪽 핸들로 이동하고, 오른쪽 아래 핸들로 크기를 조절합니다.</p>
+          {!artworkOriginal && <p>저장된 이미지의 색상 모드, 추출 알고리즘, 해상도를 바꾸려면 원본 파일을 다시 올려 주세요.</p>}
           {(artworkFillsWidth || artworkFillsHeight) && <p>{artworkFillsWidth && artworkFillsHeight
             ? '이미지가 판을 채우고 있습니다. 크기를 줄이면 이동할 수 있습니다.'
             : `이미지의 ${artworkFillsWidth ? '가로' : '세로'} 이동 공간이 없습니다. 크기를 줄이면 이동할 수 있습니다.`}</p>}

@@ -1,8 +1,8 @@
 const SUBPIXELS = 16;
-const MAX_VERTICES = 60_000;
+export const MAX_ARTWORK_VERTICES = 60_000;
 export const ARTWORK_SAMPLE_SIZE = 768;
 export const ARTWORK_VECTOR_GRID = 32768;
-const COMPLEXITY_ERROR = '이미지 윤곽이 너무 복잡합니다. 배경을 정리하거나 선화 이미지를 사용하세요.';
+export const ARTWORK_COMPLEXITY_ERROR = '이미지 윤곽이 너무 복잡합니다. 해상도를 낮추거나 배경을 정리해 주세요.';
 
 function simplifyClosed(points) {
   const closed = [...points, points[0]];
@@ -52,7 +52,7 @@ function marchingContours(samples, width, height, threshold) {
         const id = ((y + ay) * width + x + ax) * 2 + (ax === bx ? 1 : 0);
         let node = nodes.get(id);
         if (!node) {
-          if (nodes.size >= MAX_VERTICES * 3) throw new Error(COMPLEXITY_ERROR);
+          if (nodes.size >= MAX_ARTWORK_VERTICES * 3) throw new Error(ARTWORK_COMPLEXITY_ERROR);
           const t = (threshold - values[first]) / (values[second] - values[first]);
           node = { point: [x + ax + (bx - ax) * t, y + ay + (by - ay) * t], neighbors: [] };
           nodes.set(id, node);
@@ -109,8 +109,8 @@ export function traceImageOutline({ data, width, height }) {
   }
   const contours = marchingContours(samples, stride, height + 2, useAlpha ? 95.5 : 30.5);
   if (!contours.length) return null;
-  if (contours.reduce((count, contour) => count + contour.length, 0) > MAX_VERTICES) {
-    throw new Error(COMPLEXITY_ERROR);
+  if (contours.reduce((count, contour) => count + contour.length, 0) > MAX_ARTWORK_VERTICES) {
+    throw new Error(ARTWORK_COMPLEXITY_ERROR);
   }
 
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -133,7 +133,7 @@ export function validImageOutline(raw) {
   const { outline, maskWidth, maskHeight, vectorGroups } = raw ?? {};
   const maxDimension = vectorGroups ? ARTWORK_VECTOR_GRID : (ARTWORK_SAMPLE_SIZE + 2) * SUBPIXELS;
   if (![maskWidth, maskHeight].every(value => Number.isInteger(value) && value > 0 && value <= maxDimension) ||
-      !Array.isArray(outline) || !outline.length || outline.length > MAX_VERTICES / 3) return false;
+      !Array.isArray(outline) || !outline.length || outline.length > MAX_ARTWORK_VERTICES / 3) return false;
   if (vectorGroups && (!Array.isArray(vectorGroups) || !vectorGroups.length ||
       vectorGroups.length > outline.length || !vectorGroups.every(group =>
         group && Number.isInteger(group.count) && group.count > 0 && typeof group.evenOdd === 'boolean') ||
@@ -142,7 +142,7 @@ export function validImageOutline(raw) {
   for (const contour of outline) {
     if (!Array.isArray(contour) || contour.length < 6 || contour.length % 2) return false;
     coordinates += contour.length;
-    if (coordinates > MAX_VERTICES * 2 ||
+    if (coordinates > MAX_ARTWORK_VERTICES * 2 ||
         !contour.every((value, i) => Number.isInteger(value) && value >= 0 && value <= (i % 2 ? maskHeight : maskWidth))) return false;
   }
   return true;

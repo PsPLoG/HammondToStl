@@ -256,24 +256,26 @@ function nozzleArtwork(original, allowed, artwork, preview, CrossSection, keep) 
   return { section, thin: remaining, thickened: section.area() - original.area() > MIN_THIN_AREA };
 }
 
+function artworkSection(artwork, CrossSection, keep) {
+  const contours = artworkContours(artwork);
+  if (artwork.vectorGroups) {
+    let index = 0;
+    const fills = artwork.vectorGroups.map(({ count, evenOdd }) => {
+      const section = keep(CrossSection.ofPolygons(contours.slice(index, index + count), evenOdd ? 'EvenOdd' : 'NonZero'));
+      index += count;
+      return section;
+    });
+    return keep(CrossSection.union(fills));
+  }
+  const mask = keep(CrossSection.ofPolygons(contours, artwork.outline ? 'EvenOdd' : 'NonZero'));
+  if (artwork.layers || !artwork.outline) return mask;
+  const smooth = keep(CrossSection.ofPolygons(artworkContours(artwork, true), 'EvenOdd'));
+  return sectionTopology(smooth) === sectionTopology(mask) ? smooth : mask;
+}
+
 export function buildArtwork(preset, parts, artwork, { preview = false, settings } = {}) {
   const onLid = settings?.mountingPanel === 'lid';
   return withSolidKernel(({ Manifold, CrossSection, keep, place }) => {
-    const contours = artworkContours(artwork);
-    let image;
-    if (artwork.vectorGroups) {
-      let index = 0;
-      const fills = artwork.vectorGroups.map(({ count, evenOdd }) => {
-        const section = keep(CrossSection.ofPolygons(contours.slice(index, index + count), evenOdd ? 'EvenOdd' : 'NonZero'));
-        index += count;
-        return section;
-      });
-      image = keep(CrossSection.union(fills));
-    } else {
-      const mask = keep(CrossSection.ofPolygons(contours, artwork.outline ? 'EvenOdd' : 'NonZero'));
-      const smooth = artwork.outline && keep(CrossSection.ofPolygons(artworkContours(artwork, true), 'EvenOdd'));
-      image = smooth && sectionTopology(smooth) === sectionTopology(mask) ? smooth : mask;
-    }
     const outline = roundedRectangle(preset.w - 1, preset.l - 1, preset.radius - 0.5);
     const panel = keep(CrossSection.ofPolygons([outline.getPoints(10).map(({ x, y }) => [x, y])], 'NonZero'));
     const holes = parts.filter(part => part.face === 'top' && part.hole > 0).map(part => {
@@ -287,26 +289,46 @@ export function buildArtwork(preset, parts, artwork, { preview = false, settings
       }
     }
     const allowed = keep(CrossSection.difference([panel, ...holes]));
-    const original = keep(CrossSection.intersection(image, allowed));
-    if (original.isEmpty()) return { clipped: true };
-
-    const { section, thin, removed, thickened } = nozzleArtwork(original, allowed, artwork, preview, CrossSection, keep);
+    const sources = artwork.layers ?? [artwork];
+    const originals = [];
+    for (const source of sources) {
+      const image = artworkSection({ ...artwork, outline: source.outline }, CrossSection, keep);
+      const clipped = keep(CrossSection.intersection(image, allowed));
+      originals.push(originals.length ? keep(CrossSection.difference([clipped, ...originals])) : clipped);
+    }
+    if (originals.every(section => section.isEmpty())) return { clipped: true, layers: [] };
     const base = onLid ? -settings.lidThickness : preset.h;
-    let mesh;
+    const layers = [];
+    const occupied = [];
+    let thinPath = '', removed = false, thickened = false;
     try {
-      mesh = section.isEmpty() ? null : solidMesh(place(Manifold.extrude(section, artwork.relief),
-        [0, base, 0], [onLid ? 90 : -90, 0, 0]));
-      const warning = preview && thin && thin.area() > MIN_THIN_AREA;
+      originals.forEach((original, colorIndex) => {
+        if (original.isEmpty()) return;
+        // Leave every other color's original area reserved when growing strokes.
+        const growthArea = artwork.thinMode === 'thicken' && originals.length > 1 ?
+          keep(CrossSection.difference([allowed, ...originals.slice(colorIndex + 1), ...occupied])) : allowed;
+        const result = nozzleArtwork(original, growthArea, artwork, preview, CrossSection, keep);
+        const { section, thin } = result;
+        if (preview && thin && thin.area() > MIN_THIN_AREA) thinPath += sectionPath(thin);
+        removed ||= Boolean(result.removed);
+        thickened ||= Boolean(result.thickened);
+        if (section.isEmpty()) return;
+        const path = preview ? sectionPath(section) : '';
+        const mesh = solidMesh(place(Manifold.extrude(section, artwork.relief), [0, base, 0], [onLid ? 90 : -90, 0, 0]));
+        layers.push({ mesh, path, colorIndex });
+        occupied.push(section);
+      });
       return {
-        mesh,
-        path: preview && mesh ? sectionPath(section) : '',
-        thinPath: warning ? sectionPath(thin) : '',
-        hasThin: Boolean(warning),
+        layers,
+        mesh: artwork.layers ? null : layers[0]?.mesh ?? null,
+        path: layers.map(layer => layer.path).join(''),
+        thinPath,
+        hasThin: Boolean(thinPath),
         removed,
         thickened,
       };
     } catch (error) {
-      mesh?.geometry.dispose();
+      layers.forEach(({ mesh }) => mesh.geometry.dispose());
       throw error;
     }
   });
@@ -467,18 +489,23 @@ function meshXml(mesh, id, mat, name) {
 export function create3MFArchive(shell, lid, relief = null, color = null, mountingPanel = 'top') {
   // Keep the actual assembly coordinates in the 3MF, unlike separate STL
   // files which are arranged independently for printing.
-  const artworkMaterial = relief ? '<base name="Artwork" displaycolor="' + artworkColor(color) + 'FF"/>' : '';
+  const layers = Array.isArray(relief) ? relief : relief ? [{ mesh: relief, color }] : [];
+  const artworkParts = layers.map((layer, index) => ({ ...layer, id: index + 4, material: index + 2,
+    name: layer.colorIndex === undefined ? 'Artwork' : `Artwork ${layer.colorIndex + 1}` }));
+  const assemblyId = artworkParts.length + 4;
+  const artworkMaterial = artworkParts.map(part => `<base name="${part.name}" displaycolor="${artworkColor(part.color)}FF"/>`).join('');
   const onLid = mountingPanel === 'lid';
-  const artworkObjects = relief ? meshXml(relief, 4, 2, 'Artwork') +
-    '<object id="5" type="model" name="' + (onLid ? 'Bottom lid' : 'Enclosure') + ' with artwork"><components>' +
-    '<component objectid="' + (onLid ? 3 : 2) + '"/><component objectid="4"/></components></object>' : '';
+  const artworkObjects = artworkParts.length ? artworkParts.map(part => meshXml(part.mesh, part.id, part.material, part.name)).join('') +
+    '<object id="' + assemblyId + '" type="model" name="' + (onLid ? 'Bottom lid' : 'Enclosure') + ' with artwork"><components>' +
+    [onLid ? 3 : 2, ...artworkParts.map(part => part.id)].map(id => `<component objectid="${id}"/>`).join('') +
+    '</components></object>' : '';
   const model = '<?xml version="1.0" encoding="UTF-8"?>' +
     '<model unit="millimeter" xml:lang="ko-KR" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">' +
     '<metadata name="Title">PEDALFORM enclosure assembly</metadata><resources>' +
     '<basematerials id="1"><base name="Enclosure" displaycolor="#8CA4A5FF"/><base name="Bottom lid" displaycolor="#6B888BFF"/>' + artworkMaterial + '</basematerials>' +
     meshXml(shell, 2, 0, 'Enclosure') + meshXml(lid, 3, 1, 'Bottom lid') + artworkObjects +
-    '</resources><build><item objectid="' + (relief && !onLid ? 5 : 2) + '"/><item objectid="' +
-    (relief && onLid ? 5 : 3) + '"/></build></model>';
+    '</resources><build><item objectid="' + (artworkParts.length && !onLid ? assemblyId : 2) + '"/><item objectid="' +
+    (artworkParts.length && onLid ? assemblyId : 3) + '"/></build></model>';
   const files = {
     '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'),
     '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/></Relationships>'),

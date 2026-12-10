@@ -22,15 +22,14 @@ self.onmessage = async ({ data: { id, kind, preset, settings, parts, artwork } }
       geometries.push(lid);
       result = { shell: serialize(shell, transfers), lid: serialize(lid, transfers) };
     } else {
-      const { mesh, ...graphic } = await buildArtwork(preset, parts, artwork, { preview: true, settings });
-      let geometry;
-      if (mesh) {
-        geometries.push(mesh.geometry);
+      const { mesh: legacyMesh, layers, ...graphic } = await buildArtwork(preset, parts, artwork, { preview: true, settings });
+      geometries.push(...layers.map(({ mesh }) => mesh.geometry));
+      const previews = layers.map(({ mesh, ...layer }) => {
         const smooth = toCreasedNormals(mesh.geometry, Math.PI / 3);
         geometries.push(smooth);
-        geometry = serialize(smooth, transfers);
-      }
-      result = { ...graphic, geometry };
+        return { ...layer, geometry: serialize(smooth, transfers) };
+      });
+      result = { ...graphic, layers: previews };
     }
     self.postMessage({ id, result }, transfers);
   } catch (error) {

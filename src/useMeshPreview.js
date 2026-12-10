@@ -36,9 +36,9 @@ export function useMeshPreview(kind, key, inputs) {
           else if (kind === 'case') {
             setPreview({ key, shell: restore(data.result.shell), lid: restore(data.result.lid), mountingPanel: inputs.settings.mountingPanel });
           } else {
-            const { geometry, ...graphic } = data.result;
-            setPreview({ key, artwork: { ...graphic, mesh: restore(geometry) }, enclosure: inputs.preset.code,
-              mountingPanel: inputs.settings.mountingPanel, lidThickness: inputs.settings.lidThickness });
+            const { layers, ...graphic } = data.result;
+            const restored = layers.map(({ geometry, ...layer }) => ({ ...layer, mesh: restore(geometry) }));
+            setPreview({ key, artwork: { ...graphic, layers: restored } });
           }
         };
         worker.current.onerror = event => {
@@ -61,7 +61,7 @@ export function useMeshPreview(kind, key, inputs) {
   useEffect(() => () => {
     preview?.shell?.geometry.dispose();
     preview?.lid?.geometry.dispose();
-    preview?.artwork?.mesh?.geometry.dispose();
+    preview?.artwork?.layers.forEach(({ mesh }) => mesh.geometry.dispose());
   }, [preview]);
   return preview;
 }

@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { strFromU8, unzipSync } from 'fflate';
-import { artworkContours, sanitizeArtwork } from '../src/artwork.js';
+import { artworkContours, artworkImportOptions, sanitizeArtwork } from '../src/artwork.js';
 import { traceImageOutline } from '../src/artworkOutline.js';
+import { traceColorArtwork } from '../src/artworkPalette.js';
 import { buildArtwork, buildLid, buildShell, create3MFArchive } from '../src/geometry.js';
 import { DEFAULT_SETTINGS, ENCLOSURES } from '../src/presets.js';
 
@@ -87,6 +88,77 @@ test('3MF artwork is a separate material-bearing component, with no relief acros
     material.dispose();
     [body, lid, relief].forEach(mesh => mesh.geometry.dispose());
   }
+});
+
+test('four traced colors survive project reload, share edges and export as separate 3MF parts', async () => {
+  const palette = ['#ec2020', '#18a040', '#1c41e0', '#fbe32a'];
+  const width = 12, height = 12;
+  const data = new Uint8ClampedArray(width * height * 4).fill(255);
+  for (let y = 1; y < height - 1; y += 1) {
+    for (let x = 1; x < width - 1; x += 1) {
+      const color = palette[(y >= 6 ? 2 : 0) + (x >= 6 ? 1 : 0)];
+      data.set([1, 3, 5].map(i => Number.parseInt(color.slice(i, i + 2), 16)), (y * width + x) * 4);
+    }
+  }
+  const traced = traceColorArtwork({ data, width, height });
+  assert.deepEqual(new Set(traced.colors), new Set(palette));
+  assert.deepEqual([traced.maskWidth, traced.maskHeight], [10, 10]);
+  assert.equal(sanitizeArtwork({ ...traced, colors: palette.slice(0, 3) }, preset), null);
+  const artwork = sanitizeArtwork(JSON.parse(JSON.stringify({ ...traced, width: 20, resolution: 192 })), preset);
+  assert.equal(artwork.resolution, 192);
+  const parts = [{ face: 'top', hole: 6, u: 0, v: 0 }];
+  const { layers } = await buildArtwork(preset, parts, artwork, { preview: true });
+  const body = await buildShell(preset, DEFAULT_SETTINGS, parts);
+  const lid = await buildLid(preset, DEFAULT_SETTINGS);
+  const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+  try {
+    assert.deepEqual(layers.map(layer => layer.colorIndex), [0, 1, 2, 3]);
+    layers.forEach(({ mesh, path, colorIndex }) => {
+      const index = palette.indexOf(artwork.colors[colorIndex]);
+      assert.ok(path);
+      const target = new THREE.Mesh(mesh.geometry, material);
+      const hit = (x, z) => new THREE.Raycaster(new THREE.Vector3(x, 32, z), new THREE.Vector3(0, -1, 0))
+        .intersectObject(target).length > 0;
+      assert.equal(hit(0, 0), false);
+      assert.equal(hit(-5, -5), index === 0);
+      assert.equal(hit(5, -5), index === 1);
+      assert.equal(hit(-5, 5), index === 2);
+      assert.equal(hit(5, 5), index === 3);
+      mesh.geometry.computeBoundingBox();
+      assert.equal(index % 2 ? mesh.geometry.boundingBox.min.x : mesh.geometry.boundingBox.max.x, 0);
+    });
+    const relief = layers.map(layer => ({ ...layer, color: artwork.colors[layer.colorIndex] }));
+    const model = strFromU8(unzipSync(create3MFArchive(body, lid, relief))['3D/3dmodel.model']);
+    artwork.colors.forEach((color, index) => {
+      assert.ok(model.includes(`<base name="Artwork ${index + 1}" displaycolor="${color}FF"/>`));
+      assert.ok(model.includes(`<object id="${index + 4}" type="model" name="Artwork ${index + 1}" pid="1" pindex="${index + 2}">`));
+      assert.ok(model.includes(`<component objectid="${index + 4}"/>`));
+    });
+    assert.ok(model.includes('<build><item objectid="8"/><item objectid="3"/></build>'));
+  } finally {
+    material.dispose();
+    [body, lid, ...layers.map(layer => layer.mesh)].forEach(mesh => mesh.geometry.dispose());
+  }
+});
+
+test('selectable color quantizers produce distinct palettes and restore the selected method', () => {
+  const shades = [[12, 37], [42, 13], [72, 45], [115, 8], [147, 4], [176, 16], [214, 23], [236, 15]];
+  const pixels = shades.flatMap(([shade, count]) => Array.from({ length: count }, () => [shade, shade, shade, 255]));
+  const image = { width: pixels.length, height: 1, data: new Uint8ClampedArray(pixels.flat()) };
+  const expected = {
+    dominant: ['#484848', '#d6d6d6', '#0c0c0c', '#b0b0b0'],
+    medianCut: ['#2d2d2d', '#9a9a9a', '#d6d6d6', '#ececec'],
+    kMeans: ['#474747', '#dfdfdf', '#0c0c0c', '#aaaaaa'],
+  };
+  for (const [paletteMethod, colors] of Object.entries(expected)) {
+    const traced = traceColorArtwork(image, paletteMethod);
+    assert.deepEqual(traced.colors, colors);
+    assert.equal(traced.layers.length, colors.length);
+    const artwork = sanitizeArtwork(JSON.parse(JSON.stringify({ ...traced, paletteMethod })), preset);
+    assert.equal(artworkImportOptions(artwork).paletteMethod, paletteMethod);
+  }
+  assert.deepEqual(traceColorArtwork(image, 'invalid').colors, expected.dominant);
+  assert.equal(artworkImportOptions(sanitizeArtwork(traceColorArtwork(image), preset)).paletteMethod, 'dominant');
 });
 
 test('nozzle analysis marks a 0.3 mm stroke and can remove it from exported artwork', async () => {
