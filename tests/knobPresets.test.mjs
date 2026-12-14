@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_PARTS, DEFAULT_SETTINGS, getPreset } from '../src/presets.js';
-import { applyKnobPreset } from '../src/knobPresets.js';
+import { applyKnobPreset, knobPresetOptions } from '../src/knobPresets.js';
 import { faceSize, layoutIssues } from '../src/layout.js';
 import { setHardwarePreset, setKnobDiameter } from '../src/hardwarePresets.js';
 import { checkHardwareCollisions, makeHardwarePlacementCheck } from '../src/hardwareCollisions.js';
@@ -145,4 +145,16 @@ test('presets avoid PCB obstructions when possible and provide an editable layou
   assert.equal(blocked.needsAdjustment, true);
   assert.equal(blocked.parts.filter(part => part.type === 'potentiometer').length, 1);
   assert.deepEqual(layoutIssues(blocked.parts, DEFAULT_SETTINGS), []);
+});
+
+test('switching from four solder pots to five keeps the current layout until a fitting alternative is selected', () => {
+  const preset = getPreset('1590B');
+  const fits = makeHardwarePlacementCheck(DEFAULT_PARTS, [], preset, DEFAULT_SETTINGS, {});
+  const four = applyKnobPreset(4, DEFAULT_PARTS, DEFAULT_SETTINGS, fits, 'potSolder');
+  const five = knobPresetOptions(5, four.parts, DEFAULT_SETTINGS, fits, 'potSolder');
+  assert.equal(five.needsAdjustment, true);
+  assert.equal(five.parts, four.parts);
+  assert.deepEqual(five.mini.rows, [3, 2]);
+  assert.deepEqual(layoutIssues(five.mini.parts, DEFAULT_SETTINGS), []);
+  assert.deepEqual(checkHardwareCollisions(five.mini.parts, [], preset, DEFAULT_SETTINGS, {}), []);
 });

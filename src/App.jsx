@@ -1,3 +1,5 @@
+import { captionArtwork, knobText } from './knobText.js';
+import FilamentColor from './FilamentColor.jsx';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls, Html } from '@react-three/drei';
@@ -5,7 +7,7 @@ import * as THREE from 'three';
 import {
   Box, BoxSelect, Check, ChevronDown, CircleHelp, Copy, Download, Eye, EyeOff,
   FileDown, FileJson, Grip, ImagePlus, Info, Layers3, Magnet, Maximize2, Minus, MousePointer2,
-  MoveHorizontal, MoveVertical, Plus, RotateCcw, Save, Settings2, Trash2, Upload,
+  MoveHorizontal, MoveVertical, Plus, RotateCcw, Save, Trash2, Upload,
   WandSparkles, X, AlertTriangle, Crosshair, Ruler, CircleDot, CircleCheck,
 } from 'lucide-react';
 import { COMPONENTS, DEFAULT_PARTS, DEFAULT_SETTINGS, ENCLOSURES, FACES, getPreset, newPartDefaults } from './presets.js';
@@ -16,7 +18,8 @@ import {
 import { buildShell, buildLid, buildArtwork, modelToSTL, export3MF, downloadBlob, FASTENER_SPEC, makeCornerWebGeometry } from './geometry.js';
 import { getFastenerLayout, getCornerWebs, interiorCompliance } from './fasteners.js';
 import { makePCB, sanitizePCB, movePCB, checkPCBLayout } from './pcb.js';
-import { applyKnobPreset } from './knobPresets.js';
+import BoardKnobPicker from './BoardKnobPicker.jsx';
+import { knobPresetOptions } from './knobPresets.js';
 import {
   DEFAULT_HARDWARE, HARDWARE_PRESETS, PEDALPARTS_POTS, PEDALPARTS_SOURCE, clearanceDiameter,
   hardwarePreset, knobDiameter, panelBody, setHardwarePreset, setKnobDiameter,
@@ -80,8 +83,8 @@ function sanitizeProject(json) {
     const keepout = clamp(Number(x.keepout) || dimensions.keepout, hole, 45);
     const knobDiameter = spec?.knobs?.includes(x.knobDiameter) ? x.knobDiameter : undefined;
     const potAngle = x.type === 'potentiometer' && [0, 90, 180, 270].includes(x.potAngle) ? x.potAngle : undefined;
-    return { id, type: x.type, hardwareVariant, knobDiameter, potAngle, jackType, jackRole, face: x.face,
-      u: round1(Number(x.u) || 0), v: round1(Number(x.v) || 0), hole, keepout };
+    return { id, ...(x.type === "potentiometer" && x.caption && { caption: knobText(x) }), type: x.type, hardwareVariant, knobDiameter, potAngle, jackType, jackRole, face: x.face,
+      u: Number.isFinite(Number(x.u)) ? Number(x.u) : 0, v: Number.isFinite(Number(x.v)) ? Number(x.v) : 0, hole, keepout };
   });
   const boardPreset = getPreset(s.enclosure);
   const usedBoards = new Set();
@@ -92,6 +95,41 @@ function sanitizeProject(json) {
     return board;
   });
   return { settings: s, parts: p, boards, artwork: sanitizeArtwork(json.artwork, boardPreset) };
+}
+
+function SurfaceMode({ flush, onChange }) {
+  return <label className="artwork-select">표면 처리
+    <select value={flush ? 'flush' : 'raised'} onChange={e => onChange(e.target.value === 'flush')}>
+      <option value="raised">양각</option>
+      <option value="flush">매립 · 표면과 같은 높이</option>
+    </select>
+  </label>;
+}
+
+function CaptionEditor({ part, onUpdate, maxDepth }) {
+  const caption = knobText(part);
+  const edit = patch => onUpdate(part.id, { caption: { ...caption, ...patch } });
+  return <div className="inspector-section caption-editor">
+    <h4>노브 텍스트</h4>
+    <input className="cad-select" aria-label="노브 텍스트" maxLength={24} placeholder="예: GAIN" value={caption.text}
+      onChange={e => edit({ text: e.target.value })} />
+    {caption.text.trim() && <>
+      <div className="two-fields">
+        <NumberField label="좌우 이동" value={caption.x} min={-100} max={100} onCommit={x => edit({ x })} />
+        <NumberField label="상하 이동" value={caption.y} min={-100} max={100} onCommit={y => edit({ y })} />
+        <NumberField label="글자 높이" value={caption.size} min={1} max={10} onCommit={size => edit({ size })} />
+        <NumberField label={caption.flush ? '매립 깊이' : '양각 높이'} value={caption.flush ? Math.min(caption.depth, maxDepth) : caption.depth}
+          min={0.2} max={caption.flush ? maxDepth : 2} onCommit={depth => edit({ depth })} />
+      </div>
+      <SurfaceMode flush={caption.flush} onChange={flush => edit({ flush })} />
+      <FilamentColor label="글자 색상" value={caption.color} onChange={color => edit({ color })} />
+      <p className="micro-help">노브 중심 기준입니다. 이미지와 겹치면 글자가 우선합니다. 글자를 지우면 삭제됩니다. 출력은 3MF를 사용하세요.</p>
+    </>}
+  </div>;
+}
+
+function maxInlay(settings) {
+  return Math.min(2, round1((settings.mountingPanel === 'lid' ? settings.lidThickness : settings.wall) - 0.4));
 }
 
 function NumberField({ label, value, onCommit, min = -999, max = 999, step = 0.1, suffix = 'mm', disabled = false }) {
@@ -282,7 +320,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
                 <title>드래그 또는 방향키로 이미지 이동</title>
               </rect>
               {exactArtwork ? <g pointerEvents="none">
-                {exactArtwork.layers.map(({ path, colorIndex }) => <path key={colorIndex} aria-label="가공 이미지"
+                {exactArtwork.layers.filter(layer => !layer.captionColor).map(({ path, colorIndex }) => <path key={colorIndex} aria-label="가공 이미지"
                   d={path} fill={artwork.colors?.[colorIndex] ?? artwork.color} fillRule="evenodd" />)}
                 {exactArtwork.thinPath && <path aria-label="노즐보다 가는 영역" d={exactArtwork.thinPath} fill="#d32232" fillRule="evenodd" />}
               </g> : <g aria-label="가공 이미지 배치" pointerEvents="none"
@@ -291,6 +329,8 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
                   d={path} fill={artwork.colors?.[colorIndex] ?? artwork.color} fillRule={fillRule} />)}
               </g>}
           </g>}
+          {face === 'top' && artworkPreview?.layers.filter(layer => layer.captionColor).map(layer =>
+            <path key={layer.colorIndex} d={layer.path} fill={layer.captionColor} fillRule="evenodd" pointerEvents="none" />)}
           {face === 'top' && boards.map(board => {
             const shown = { u: board.x, v: board.z * depthDirection };
             return <g key={board.id} className="pcb-footprint" role="button" aria-label={board.name + ' 위치 이동'}
@@ -538,12 +578,12 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
         roughness={.6} metalness={.12} transparent opacity={.94} side={THREE.DoubleSide} />
     </mesh>)}
     {artwork && (!onLid || settings.showLid) && <group position={[0, onLid ? lidOffset : 0, 0]}>
-      {model.artwork?.layers.map(({ mesh, colorIndex }) => <mesh key={colorIndex} name="panel-artwork" geometry={mesh.geometry}>
-        <meshStandardMaterial color={artwork.colors?.[colorIndex] ?? artwork.color} roughness={0.7} />
+      {model.artwork?.layers.map(({ mesh, colorIndex, captionColor }) => <mesh key={colorIndex} name="panel-artwork" geometry={mesh.geometry}>
+        <meshStandardMaterial color={captionColor ?? artwork.colors?.[colorIndex] ?? artwork.color} roughness={0.7} />
       </mesh>)}
       {showArtworkWarning && model.artwork?.thinPath &&
         <ArtworkWarning path={model.artwork.path} thinPath={model.artwork.thinPath} preset={preset} onLid={onLid}
-          height={onLid ? -settings.lidThickness - artwork.relief : preset.h + artwork.relief} />}
+          height={onLid ? -settings.lidThickness - artwork.surfaceHeight : preset.h + artwork.surfaceHeight} />}
     </group>}
     {parts.map(renderPart)}
     {overlaps.filter(({ part }) => !onLid || settings.showLid || part.face !== 'top').map(overlap =>
@@ -564,18 +604,17 @@ function PreviewOrbit({ preset, flipped }) {
   return <OrbitControls ref={controlsRef} makeDefault enableDamping minDistance={50} maxDistance={470} maxPolarAngle={Math.PI * 0.88} />;
 }
 
-function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, onFace, computing, boards, selectedBoardId, onBoardSelect, cadAssets, onToggleXray, artwork, showArtworkWarning, overlaps, invalidParts }) {
+function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, onFace, computing, boards, selectedBoardId, onBoardSelect, cadAssets, artwork, showArtworkWarning, overlaps, invalidParts }) {
   const [cameraReset, setCameraReset] = useState(0);
   const onLid = settings.mountingPanel === 'lid';
   const [wire, setWire] = useState(false);
   const [showCornerFill, setShowCornerFill] = useState(false);
   const [showParts, setShowParts] = useState(true);
   return <div className="preview-content">
-    <div className="preview-floating"><span className="live-dot" />{computing ? 'UPDATING MESH' : model?.error ? 'MESH ERROR' : 'LIVE MODEL'}</div>
+    {computing && <div className="preview-floating" role="status">모델 갱신 중…</div>}
     <div className="preview-actions">
       <button title="카메라 초기화" onClick={() => setCameraReset(n => n+1)}><RotateCcw size={16} /></button>
       <button title="장착 부품 3D 모델 표시" aria-pressed={showParts} className={showParts ? 'active' : ''} onClick={() => setShowParts(v => !v)}><Box size={16} /></button>
-      <button title="내부 부품 보기: 케이스를 반투명으로 전환" aria-pressed={!!settings.xray} className={settings.xray ? 'active' : ''} onClick={onToggleXray}><Eye size={16} /></button>
       <button title="와이어프레임 전환" className={wire ? 'active' : ''} onClick={() => setWire(x => !x)}><Grip size={16} /></button>
       <button title="코너 보강부 강조 표시 (녹색 = 실제 CSG에 사용하는 채움 형상)" aria-pressed={showCornerFill}
         className={showCornerFill ? 'active' : ''} onClick={() => setShowCornerFill(x => !x)}><Layers3 size={16} /></button>
@@ -596,18 +635,20 @@ function ModelPreview({ model, settings, preset, parts, selectedId, onSelect, on
   </div>;
 }
 
-function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets, selectedBoardId, onSelectBoard, onAddBoard, onRemoveBoard, onPreset }) {
+function TopMenu({ onImage, settings, setSettings, face, parts, onAdd, boards, cadAssets, selectedBoardId, onSelectBoard, onAddBoard, onRemoveBoard, onPreset }) {
   const [open, setOpen] = useState(null);
+  const [patternMode, setPatternMode] = useState(true);
   const [knobVariant, setKnobVariant] = useState('auto');
   const menuRef = useRef(null);
   const preset = getPreset(settings.enclosure);
   const mounts = getFastenerLayout(preset, settings);
   const specFit = interiorCompliance(preset, settings);
   const knobPlans = useMemo(() => {
-    if (open !== 'presets') return [];
+    if (open !== 'presets' || patternMode) return [];
     const fitsHardware = makeHardwarePlacementCheck(parts, boards, preset, settings, cadAssets);
-    return Array.from({ length: 6 }, (_, i) => applyKnobPreset(i + 1, parts, settings, fitsHardware, knobVariant));
-  }, [open, parts, boards, preset, settings, cadAssets, knobVariant]);
+    return Array.from({ length: 6 }, (_, i) =>
+      knobPresetOptions(i + 1, parts, settings, fitsHardware, knobVariant));
+  }, [open, parts, boards, preset, settings, cadAssets, knobVariant, patternMode]);
   useEffect(() => {
     const closeOutside = event => {
       if (menuRef.current && !menuRef.current.contains(event.target)) setOpen(null);
@@ -624,7 +665,6 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
   }, []);
   const set = patch => {
     setSettings(settings => ({ ...settings, ...patch }));
-    if (patch.enclosure || patch.closure === 'screw') setOpen(null);
   };
   const addAndClose = type => { onAdd(type); setOpen(null); };
   const presetAndClose = result => { onPreset(result); setOpen(null); };
@@ -641,7 +681,7 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
           <ChevronDown size={14} className="top-menu-chevron" />
         </button>
         {open === 'case' && <div className="top-menu-panel" id="menu-case" role="region" aria-label="케이스 설정">
-<div className="aside-head"><span className="section-eyebrow">01 / ENCLOSURE</span><h2>케이스 설정</h2></div>
+<div className="aside-head"><h2>케이스 설정</h2></div>
       <div className="case-options">
         {Object.values(ENCLOSURES).map(p => <button className={`case-option ${settings.enclosure === p.code ? 'chosen' : ''}`} key={p.code} onClick={() => set({ enclosure: p.code })}>
           <span className="case-thumb"><span style={{ width: `${30 + p.w / 8}px`, height: `${24 + p.l / 15}px` }} /></span>
@@ -649,6 +689,7 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
           {settings.enclosure === p.code && <Check size={14} className="case-check" />}
         </button>)}
       </div>
+      <div className="two-fields"><NumberField label="벽 두께" value={settings.wall} min={2} max={5} onCommit={wall => setSettings(s => ({ ...s, wall }))} /><NumberField label="하판 두께" value={settings.lidThickness} min={2.6} max={6} onCommit={lidThickness => setSettings(s => ({ ...s, lidThickness }))} /></div>
       <div className="case-measure"><Ruler size={14} /> <span>{preset.w} × {preset.l} × {round1(preset.h + settings.lidThickness)} <b>mm (조립)</b></span></div>
       <div className={`interior-readout ${!specFit.passes ? 'interior-warning' : ''}`}>
         <span className="interior-title"><Ruler size={13} /> 내부 사용 공간 · 평면 기준</span>
@@ -657,19 +698,7 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
         <div><span>{settings.closure === 'screw' ? '나사 기둥' : '자석 기둥'}</span><b>Ø {(mounts.radius * 2).toFixed(1)} mm · 외벽 {(mounts.outerSkin).toFixed(1)} mm+</b></div>
         {specFit.measured && <p>{specFit.passes ? '✓ ' : '⚠ '}하몬드 도면의 중앙 내경 {specFit.targetWidth} × {specFit.targetLength} mm {specFit.passes ? '확보' : '미달'} (평면 치수만 비교)</p>}
       </div>
-        </div>}
-      </div>
-      <div className="top-menu-slot">
-        <button type="button" className={'top-menu-trigger ' + (open === 'closure' ? 'active' : '')}
-          onClick={() => setOpen(current => current === 'closure' ? null : 'closure')}
-          aria-expanded={open === 'closure'} aria-controls="menu-closure">
-          <Magnet size={16} className="top-menu-icon" />
-          <span className="top-menu-label">체결 방식</span>
-          <span className="top-menu-note">{settings.closure === 'screw' ? 'M3 나사' : '자석'}</span>
-          <ChevronDown size={14} className="top-menu-chevron" />
-        </button>
-        {open === 'closure' && <div className="top-menu-panel" id="menu-closure" role="region" aria-label="하판 체결 방식">
-<div className="aside-head"><span className="section-eyebrow">02 / FASTENING</span><h2>하판 결합 방식</h2></div>
+<h3>하판 체결 방식</h3>
       <div className="closure-options">
         <button onClick={() => set({ closure: 'screw' })} className={`closure-option ${settings.closure === 'screw' ? 'chosen' : ''}`}>
           <span className="closure-icon">✳</span><span><b>슬림 M3 나사</b><small>Ø6mm 기둥 · 벽/상판 일체형 보강</small></span><span className="radio-dot" />
@@ -683,7 +712,16 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
         <NumberField label="자석 두께" value={settings.magnetDepth} min={1} max={2.6} onCommit={n => set({ magnetDepth: n })} />
         <NumberField label="포켓 여유" value={settings.magnetTolerance} min={0} max={.8} onCommit={n => set({ magnetTolerance: n })} />
       </div>}
+        <h3>배치 간격</h3>
+        <div className="two-fields"><NumberField label="벽 여유" value={settings.edgeClearance} min={1.5} max={10} onCommit={edgeClearance => setSettings(s => ({ ...s, edgeClearance }))} /><NumberField label="부품 간격" value={settings.partGap} min={0} max={10} onCommit={partGap => setSettings(s => ({ ...s, partGap }))} /></div>
+        <details className="print-notes"><summary>출력 전 확인 사항</summary><div className="engineering-notes"><Info size={15}/><span>슬림 M3 기둥은 하몬드 도면의 <b>평면 내경 및 코너 여유를 참고해 설계</b>했습니다. 전체 내부 높이·내벽 구배와 제조사 제품의 기계적 호환성을 검증한 것은 아닙니다. 특히 3D 프린트 M3 나사는 강도가 낮을 수 있어 테스트 출력 후 금속 M3 나사 사용도 고려하세요.</span></div></details>
         </div>}
+      </div>
+      <div className="top-menu-slot">
+        <button type="button" className="top-menu-trigger" onClick={() => { setOpen(null); onImage(); }}>
+          <ImagePlus size={16} className="top-menu-icon" />
+          <span className="top-menu-label">이미지</span>
+        </button>
       </div>
       <div className="top-menu-slot">
         <button type="button" className={'top-menu-trigger ' + (open === 'components' ? 'active' : '')}
@@ -695,7 +733,7 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
           <ChevronDown size={14} className="top-menu-chevron" />
         </button>
         {open === 'components' && <div className="top-menu-panel" id="menu-components" role="region" aria-label="부품 라이브러리">
-<div className="aside-head"><span className="section-eyebrow">03 / COMPONENTS</span><h2>부품 라이브러리</h2><p>선택한 면에 부품을 추가하세요.</p></div>
+<div className="aside-head"><h2>부품 라이브러리</h2><p>선택한 면에 부품을 추가하세요.</p></div>
       <div className="component-palette">
         {Object.entries(COMPONENTS).map(([type, m]) => {
           const part = newPartDefaults('', type, face, settings.enclosure);
@@ -716,12 +754,18 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
           aria-expanded={open === 'presets'} aria-controls="menu-presets">
           <WandSparkles size={16} className="top-menu-icon" />
           <span className="top-menu-label">노브 프리셋</span>
-          <span className="top-menu-note">1–6</span>
+          <span className="top-menu-note">1–7</span>
           <ChevronDown size={14} className="top-menu-chevron" />
         </button>
         {open === 'presets' && <div className="top-menu-panel" id="menu-presets" role="region" aria-label="노브 프리셋">
-<div className="aside-head"><span className="section-eyebrow">04 / PRESETS</span><h2>노브 프리셋</h2>
+<div className="aside-head"><h2>노브 프리셋</h2>
         <p>선택한 판의 노브를 중앙선에 맞춰 배치합니다. 나머지 부품은 기존 위치를 유지합니다.</p></div>
+      <div className="board-counts">
+        <button aria-pressed={patternMode} onClick={() => setPatternMode(true)}>배열 선택</button>
+        <button aria-pressed={!patternMode} onClick={() => setPatternMode(false)}>자동 배치</button>
+      </div>
+      {patternMode ? <BoardKnobPicker parts={parts} boards={boards} settings={settings}
+        cadAssets={cadAssets} onApply={presetAndClose} /> : <>
       <label className="number-field"><span>포텐셔미터 타입</span>
         <select className="cad-select" value={knobVariant} onChange={event => setKnobVariant(event.target.value)}>
           <option value="auto">자동 선택 · 기본 5·6노브는 공간에 맞춤</option>
@@ -735,6 +779,14 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
           const vertical = result.rowDepths
             ? `위쪽 끝에서 ${result.rowDepths.map(mm).join(', ')}`
             : result.rowPitch ? mm(result.rowPitch) : '한 줄';
+          if (result.needsAdjustment) {
+            return <div key={count} className="knob-unavailable">
+              <span>{count} 노브</span><small>공간 부족</small>
+              {result.mini && <button type="button" onClick={() => presetAndClose(result.mini)}>
+                {count}개 미니 DIP로 배치
+              </button>}
+            </div>;
+          }
           return <button key={count} type="button" onClick={() => presetAndClose(result)}
             title={`위에서부터 ${result.rows.join(', ')}개 · 첫 줄 ${mm(result.firstRow)} · 가로 ${result.pitch ? mm(result.pitch) : '한 열'} · 세로 ${vertical}`}>
             <span className="knob-pattern" aria-hidden="true">
@@ -747,6 +799,7 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
           </button>;
         })}
       </div>
+      </>}
         </div>}
       </div>
       <div className="top-menu-slot align-right">
@@ -759,7 +812,7 @@ function TopMenu({ settings, setSettings, face, parts, onAdd, boards, cadAssets,
           <ChevronDown size={14} className="top-menu-chevron" />
         </button>
         {open === 'pcb' && <div className="top-menu-panel" id="menu-pcb" role="region" aria-label="PCB 배치">
-<div className="aside-head"><span className="section-eyebrow">05 / PCB</span><h2>기판 배치</h2>
+<div className="aside-head"><h2>기판 배치</h2>
         <p>내부에 가상 PCB를 넣어 공간과 간섭을 확인하세요.</p></div>
       <button className="add-board" onClick={onAddBoard}><Plus size={16} /> PCB 추가</button>
       {boards.length > 0 && <div className="pcb-list">{boards.map(board =>
@@ -783,11 +836,11 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
   const issueCount = issues.length;
   const spec = selected && hardwarePreset(selected);
   const body = selected?.type === 'audioJack' ? jackVariant(selected).body : spec?.body;
-  return <aside className="inspector">
-    <div className="inspector-head"><span className="section-eyebrow">PROPERTIES</span><h2>속성 및 측정</h2></div>
-    {!selected ? <div className="empty-inspector"><div className="empty-inspector-icon"><MousePointer2 size={25} /></div><h3>부품을 선택하세요</h3><p>2D 도면에서 부품을 클릭하면<br />좌표, 가공 치수, 벽 간격이 표시됩니다.</p><span>SELECT AN ELEMENT</span></div> : <div className="inspector-body">
-      <div className="selected-meta"><div className="inspector-symbol" style={{ '--accent': COMPONENTS[selected.type].color }}>{COMPONENTS[selected.type].glyph}</div><div><span>SELECTED COMPONENT</span><h3>{COMPONENTS[selected.type].label}</h3><small>{faceLabel(selected.face, settings)} · {componentCode(selected)}</small></div></div>
-      <div className="inspector-section"><h4><Crosshair size={15} /> 위치 <span>CENTER ORIGIN</span></h4><div className="two-fields">
+  return <aside id="part-inspector" className="inspector">
+    <div className="inspector-head"><h2>속성 및 측정</h2></div>
+    {!selected ? <div className="empty-inspector"><div className="empty-inspector-icon"><MousePointer2 size={25} /></div><h3>부품을 선택하세요</h3><p>2D 도면에서 부품을 클릭하면<br />좌표, 가공 치수, 벽 간격이 표시됩니다.</p></div> : <div className="inspector-body">
+      <div className="selected-meta"><div className="inspector-symbol" style={{ '--accent': COMPONENTS[selected.type].color }}>{COMPONENTS[selected.type].glyph}</div><div><h3>{COMPONENTS[selected.type].label}</h3><small>{faceLabel(selected.face, settings)} · {componentCode(selected)}</small></div></div>
+      <div className="inspector-section"><h4><Crosshair size={15} /> 위치 </h4><div className="two-fields">
         <NumberField label="화면 X / U" value={selected.u} onCommit={u => onUpdate(selected.id, { u })} />
         <NumberField label="화면 Y / V" value={selected.v} onCommit={v => onUpdate(selected.id, { v })} />
       </div>
@@ -795,6 +848,8 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
         <NumberField label="하판 접합면 기준 홀 중심 높이" value={lidDatumHeight(selected, selectedPreset)} min={0} max={selectedPreset.h} onCommit={height => onUpdate(selected.id, { v: round1(selectedPreset.h / 2 - height) })} />
       </div>}
       <p className="micro-help">하판이 본체와 맞닿는 면을 Y=0 mm로 사용합니다.</p></div>
+      {selected.type === 'potentiometer' && selected.face === 'top' &&
+        <CaptionEditor key={selected.id} part={selected} onUpdate={onUpdate} maxDepth={maxInlay(settings)} />}
       {selected.type === 'audioJack' && <div className="inspector-section"><h4><Box size={15} /> 인풋/아웃풋 잭 타입</h4>
         <select className="cad-select" value={jackVariant(selected).id} onChange={event => { onUpdate(selected.id, setJackVariant(selected, event.target.value)); onRemoveCad(selected.id); }}>
           {Object.values(JACK_VARIANTS).map(variant => <option key={variant.id} value={variant.id}>{variant.label}</option>)}
@@ -835,7 +890,7 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
       </div><p className="micro-help">{selected.hole === 0
         ? '내보내기 전에 실측한 홀 지름을 입력하세요.'
         : '원형 간섭 영역과 상판 내부 몸체 외곽을 각각 검사합니다.'}</p></div>
-      <div className="inspector-section"><h4><Box size={15} /> 3D 부품 모델</h4>
+      <details className="inspector-section cad-details"><summary>3D 부품 모델 · CAD</summary>
         {selected.type === 'audioJack' && selected.jackType === 'turtle' && !cadAssets[selected.id] &&
           <div className="cad-legacy-hint"><p className="micro-help">이 부품은 정확한 CAD가 연결되지 않아 3D에서 숨겨져 있습니다. 아래 버튼을 누르면 <b>다른 제품임을 명시한 실제 CAD 모델</b>로 전환할 수 있습니다.</p>
           <button type="button" onClick={() => { onUpdate(selected.id, setJackVariant(selected, 'turtle-pj609ba')); onRemoveCad(selected.id); }}>
@@ -860,8 +915,8 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
           {(CAD_CATALOG[selected.type] || []).filter(item => selected.type !== 'audioJack' || item.jackType === selected.jackType).slice(0,1).map(item => <button key={item.id} type="button" onClick={() => onCatalogCad(selected, item.id)}>원본 CAD 다시 불러오기</button>)}
         </div>}
         {cadAssets[selected.id] && <><p className="micro-help">선택: {cadAssets[selected.id].label}</p><p className="micro-help">외형: {cadAssets[selected.id].dimensions.map(n => n.toFixed(1)).join(' × ')} mm · 원본 좌표 기준</p><p className="micro-help">원본 CAD 좌표축 기준으로 장착 축과 패널 밖 돌출량을 조정하세요.</p><select className="cad-select" value={cadAssets[selected.id].axis} onChange={event => onAdjustCad(selected.id, { axis: event.target.value })}>{['+x','-x','+y','-y','+z','-z'].map(axis => <option key={axis} value={axis}>패널 바깥 방향: {axis}</option>)}</select><div className="two-fields"><NumberField label="바깥 돌출 mm" value={cadAssets[selected.id].outside} min={-60} max={60} onCommit={outside => onAdjustCad(selected.id,{outside})} /><NumberField label="가로 보정 mm" value={cadAssets[selected.id].offsetX} min={-60} max={60} onCommit={offsetX => onAdjustCad(selected.id,{offsetX})} /><NumberField label="세로 보정 mm" value={cadAssets[selected.id].offsetZ} min={-60} max={60} onCommit={offsetZ => onAdjustCad(selected.id,{offsetZ})} /><NumberField label="장착축 회전" value={cadAssets[selected.id].panelRotation ?? 0} min={-360} max={360} step={1} suffix="°" onCommit={panelRotation => onAdjustCad(selected.id,{panelRotation})} /></div><button type="button" onClick={() => onRemoveCad(selected.id)}>CAD 모델 연결 해제</button></>}
-      </div>
-      <div className="inspector-section"><h4><Ruler size={15} /> 벽과의 거리 <span>EDGE CLEARANCE</span></h4>
+      </details>
+      <div className="inspector-section"><h4><Ruler size={15} /> 벽과의 거리 </h4>
         <div className="clearance-map"><div className="cleared top-gap">{d.top.toFixed(1)}</div><div className="h-clear"><span className="cleared">{d.left.toFixed(1)}</span><span className="center-indicator">Ø {clearanceDiameter(selected).toFixed(1)}</span><span className="cleared">{d.right.toFixed(1)}</span></div><div className="cleared bottom-gap">{d.bottom.toFixed(1)}</div></div>
         <div className="distance-legend">모든 수치는 부품 <b>간섭 영역의 끝</b> 기준 (mm)</div>
         {next && <div className="neighbor-stat"><span>가장 가까운 부품</span><strong className={next.gap < settings.partGap ? 'danger' : ''}>{next.gap.toFixed(1)} mm</strong></div>}
@@ -877,8 +932,8 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
 
 function PCBInspector({ board, boards, preset, settings, onUpdate, onDelete, issueCount }) {
   const issue = checkPCBLayout(boards, preset, settings, getFastenerLayout(preset, settings)).find(i => i.id === board.id);
-  return <aside className="inspector">
-    <div className="inspector-head"><span className="section-eyebrow">PCB PROPERTIES</span><h2>PCB 치수 및 위치</h2></div>
+  return <aside id="part-inspector" className="inspector">
+    <div className="inspector-head"><h2>PCB 치수 및 위치</h2></div>
     <div className="inspector-body">
       <div className="selected-meta"><div className="pcb-inspector-icon"><Layers3 size={24} /></div>
         <div><span>SELECTED CIRCUIT BOARD</span><h3>{board.name}</h3><small>내부 공간 검토용 가상 기판</small></div></div>
@@ -912,6 +967,7 @@ export default function App() {
   const [artworkLoading, setArtworkLoading] = useState(false);
   const [showThickenWarning, setShowThickenWarning] = useState(false);
   const artworkInput = useRef(null);
+  const imagePanel = useRef(null);
   const artworkRequest = useRef(0);
   const [cadAssets, setCadAssets] = useState({});
   const [cadLoading, setCadLoading] = useState({});
@@ -1043,8 +1099,9 @@ export default function App() {
       setArtworkOriginal({ file, options, colors: next.colors });
       setArtwork(previous => previous ? fitArtwork({
         ...next, width: previous.width, u: previous.u, v: previous.v,
-        relief: previous.relief, color: previous.color,
+        flush: previous.flush, relief: previous.relief, color: previous.color,
         ...(next.colors && previous.colors && previousSource?.colors && {
+          depths: previous.depths && keepArtworkColors(next.colors, previousSource.colors, previous.depths, previous.relief),
           colors: keepArtworkColors(next.colors, previousSource.colors, previous.colors),
         }),
         nozzle: previous.nozzle, thinMode: previous.thinMode,
@@ -1092,27 +1149,27 @@ export default function App() {
     artwork.rows, artwork.outline, artwork.maskWidth, artwork.maskHeight, artwork.vectorGroups, artwork.layers,
   ]), [artwork?.rows, artwork?.outline, artwork?.maskWidth, artwork?.maskHeight, artwork?.vectorGroups, artwork?.layers]);
   const cuts = useMemo(() => parts.map(({ face, u, v, hole }) => ({ face, u, v, hole })), [parts]);
-  const topCuts = useMemo(() => cuts.filter(part => part.face === 'top'), [cuts]);
   const caseKey = JSON.stringify({
     enclosure: settings.enclosure, closure: settings.closure,
     wall: settings.wall, lidThickness: settings.lidThickness, mountingPanel: settings.mountingPanel,
     magnetDiameter: settings.magnetDiameter, magnetDepth: settings.magnetDepth,
     magnetTolerance: settings.magnetTolerance, parts: cuts,
   });
-  const artworkKey = artwork && JSON.stringify([
-    settings.enclosure, settings.mountingPanel,
-    settings.mountingPanel === 'lid' ? [settings.lidThickness, settings.closure, settings.magnetDiameter, settings.magnetTolerance] : null,
-    topCuts, artwork.u, artwork.v, artwork.width, artwork.relief, artwork.nozzle, artwork.thinMode,
-  ]);
+  const captions = useMemo(() => parts.filter(p => p.face === 'top' && p.type === 'potentiometer' && p.caption?.text)
+    .map(captionArtwork).filter(Boolean), [parts]);
+  const decoration = artwork || captions.length ? {
+    ...(artwork ?? { layers: [] }), captions,
+    surfaceHeight: artwork && !artwork.flush ? Math.max(...(artwork.depths ?? [artwork.relief])) : 0,
+  } : null;
   const casePreview = useMeshPreview('case', caseKey, { preset, settings, parts: cuts });
-  // The source key is independent of placement, so pointer edits never retrace the image.
-  const graphicKey = artwork && artworkKey + artworkSourceKey;
-  const graphicPreview = useMeshPreview('artwork', graphicKey, { preset, settings, parts: topCuts, artwork });
+  const graphicKey = decoration && JSON.stringify([caseKey, artwork?.u, artwork?.v, artwork?.width,
+    artwork?.relief, artwork?.flush, artwork?.depths, artwork?.nozzle, artwork?.thinMode, captions]) + artworkSourceKey;
+  const graphicPreview = useMeshPreview('artwork', graphicKey, { preset, settings, parts: cuts, artwork: decoration });
   const artworkPreview = graphicPreview?.key === graphicKey ? graphicPreview.artwork : null;
-  const computing = casePreview?.key !== caseKey || Boolean(artwork && graphicPreview?.key !== graphicKey);
+  const computing = casePreview?.key !== caseKey || Boolean(decoration && graphicPreview?.key !== graphicKey);
   const model = {
-    shell: casePreview?.mountingPanel === settings.mountingPanel ? casePreview.shell : null,
-    lid: casePreview?.mountingPanel === settings.mountingPanel ? casePreview.lid : null,
+    shell: artworkPreview?.panel && settings.mountingPanel === 'top' ? artworkPreview.panel : casePreview?.mountingPanel === settings.mountingPanel ? casePreview.shell : null,
+    lid: artworkPreview?.panel && settings.mountingPanel === 'lid' ? artworkPreview.panel : casePreview?.mountingPanel === settings.mountingPanel ? casePreview.lid : null,
     artwork: artworkPreview,
     error: (casePreview?.key === caseKey && casePreview.error) || (graphicPreview?.key === graphicKey && graphicPreview.error),
   };
@@ -1134,6 +1191,7 @@ export default function App() {
     notify('PCB를 삭제했습니다.');
   };
   const setKnobPreset = result => {
+    if (result.needsAdjustment) return;
     const nextParts = new Map(result.parts.map(part => [part.id, part]));
     for (const part of parts) {
       const next = nextParts.get(part.id);
@@ -1143,8 +1201,8 @@ export default function App() {
     setSelectedId(result.parts.find(p => p.type === 'potentiometer' && p.face === 'top')?.id ?? null);
     setSelectedBoardId(null);
     setActiveFace('top');
-    if (result.needsAdjustment) {
-      notify(`${result.count}노브 프리셋을 적용했습니다. 빨간색으로 표시된 부품의 간격을 조정하세요.`, 'error');
+    if (result.errors?.length) {
+      notify('원본 좌표를 적용했습니다. 표시된 간섭을 조정하세요.', 'error');
     } else if (result.automaticVariant) {
       notify(`${result.count}노브를 ${HARDWARE_PRESETS.potentiometer[result.automaticVariant].label}로 배치했습니다.`);
     } else {
@@ -1243,14 +1301,20 @@ export default function App() {
       try {
         shell = await buildShell(preset, settings, parts);
         lid = await buildLid(preset, settings, parts);
-        if (artwork) {
-          const graphic = await buildArtwork(preset, parts, artwork, { settings });
-          if (graphic.clipped) throw new Error('이미지가 모두 잘렸습니다. 가공할 판에서 이미지 위치나 너비를 바꿔 주세요.');
-          relief = graphic.layers.map(({ mesh, colorIndex }) => ({ mesh,
-            colorIndex: artwork.layers ? colorIndex : undefined, color: artwork.colors?.[colorIndex] ?? artwork.color }));
+        if (decoration) {
+          const graphic = await buildArtwork(preset, parts, decoration, { settings });
+          if (graphic.panelMesh) {
+            if (settings.mountingPanel === 'lid') { lid.geometry.dispose(); lid = graphic.panelMesh; }
+            else { shell.geometry.dispose(); shell = graphic.panelMesh; }
+          }
+          if (graphic.clipped) throw new Error('이미지 또는 글자가 모두 잘렸습니다. 위치와 크기를 확인하세요.');
+          relief = graphic.layers.map(({ mesh, colorIndex, captionColor }) => ({ mesh,
+            colorIndex: captionColor || artwork?.layers ? colorIndex : undefined, color: captionColor ?? artwork.colors?.[colorIndex] ?? artwork.color }));
         }
+        if (relief.filter(layer => layer.colorIndex < 0).length < captions.length)
+          throw new Error('잘려서 사라진 노브 글자가 있습니다. 위치와 크기를 확인하세요.');
         export3MF(shell, lid, 'pedalform_' + settings.enclosure, relief, null, settings.mountingPanel);
-        notify(relief.length ? '3MF를 다운로드했습니다. Bambu Studio에서 각 Artwork 파트의 필라멘트를 지정할 수 있습니다.' :
+        notify(relief.length ? '3MF를 다운로드했습니다. Bambu Studio에서 각 이미지·글자 파트의 필라멘트를 지정할 수 있습니다.' :
           artwork ? '3MF를 다운로드했습니다. 노즐 기준보다 가는 이미지 전체를 제외했습니다.' :
             'Bambu Studio용 3MF를 다운로드했습니다.', 'success');
       } catch (error) {
@@ -1294,88 +1358,105 @@ export default function App() {
   }, [selectedId, selectedBoardId, settings, parts, boards]);
 
   return <div className="app-shell">
-    <header className="topbar">
+    <header id="design-tools" className="topbar">
       <div className="topbar-main">
       <div className="brand"><div className="brand-logo"><Box size={21} strokeWidth={2.2} /></div><div className="brand-word">PEDAL<span>FORM</span><small>ENCLOSURE STUDIO</small></div></div>
-      <div className="project-title"><span className="project-status-dot" /><span>UNTITLED ENCLOSURE</span><span className="project-separator">/</span><b>{settings.enclosure}</b><span className="beta-badge">v0.4.5</span></div>
+      <h1 className="project-title">{settings.enclosure} <span>{preset.w} × {preset.l} × {round1(preset.h + settings.lidThickness)} mm</span></h1>
       <div className="header-actions">
         <input type="file" ref={fileRef} accept=".json,application/json" onChange={loadJson} hidden />
         <button className="top-btn subtle" onClick={reset} title="초기화"><RotateCcw size={16} /> <span>초기화</span></button>
         <button className="top-btn subtle" onClick={() => fileRef.current?.click()} title="프로젝트 불러오기"><Upload size={16} /> <span>불러오기</span></button>
         <button className="top-btn subtle" onClick={saveJson} title="프로젝트 저장"><Save size={16} /> <span>설계 저장</span></button>
-        <button className="top-btn subtle" disabled={busy || artworkLoading || issues.length > 0} onClick={exportBambu} title="Bambu Studio용 3MF 내보내기"><FileDown size={16}/> 3MF 다운로드</button>
-        <button className="top-btn primary" disabled={busy || issues.length > 0} onClick={exportAll} title={issues.length ? '간섭 오류 해결 후 사용 가능' : 'STL ZIP 내보내기'}>
-          <Download size={17} /> {busy ? '생성 중...' : 'STL 다운로드'}
+        <button aria-label="3MF 다운로드" className="top-btn export-color" disabled={busy || artworkLoading || issues.length > 0} onClick={exportBambu} title="이미지와 글자 포함 · 3MF 다운로드"><FileDown size={16}/> 3MF</button>
+        <button aria-label="STL 다운로드" className="top-btn export-shell" disabled={busy || issues.length > 0} onClick={exportAll} title={issues.length ? '간섭 오류 해결 후 사용 가능' : '케이스만 · STL ZIP 다운로드'}>
+          <Download size={17} /> {busy ? '생성 중...' : 'STL'}
         </button>
       </div>
       </div>
-      <TopMenu settings={settings} setSettings={setSettings} face={activeFace} parts={parts} onAdd={addPart}
+      <TopMenu onImage={() => {
+        imagePanel.current?.focus({ preventScroll: true });
+        imagePanel.current?.scrollIntoView({ block: 'start' });
+      }} settings={settings} setSettings={setSettings} face={activeFace} parts={parts} onAdd={addPart}
         boards={boards} cadAssets={cadAssets} selectedBoardId={selectedBoardId} onSelectBoard={selectBoard}
         onAddBoard={addBoard} onRemoveBoard={removeBoard} onPreset={setKnobPreset} />
     </header>
 
+    <nav className="workspace-links" aria-label="작업 영역 바로가기">
+      <a href="#design-tools">도구</a>
+      <a href="#drawing">2D 도면</a>
+      <a href="#preview">3D 보기</a>
+      <a href="#artwork">이미지</a>
+      <a href="#part-inspector">속성</a>
+    </nav>
     <div className="app-layout">
       <main className="workbench">
-        <div className="workbench-title"><div><div className="section-eyebrow">WORKSPACE / DESIGNER</div><h1>이펙터 케이스 설계<span className="heading-mark">.</span></h1><p>부품·PCB 배치, 노브 프리셋, 홀 가공, STL까지 한 화면에서.</p></div><div className="workbench-stat"><span><Layers3 size={15} /> 5 SURFACES</span><b>{parts.length.toString().padStart(2, '0')} <small>COMPONENTS</small></b></div></div>
+        <div className="design-summary">
+          <span>부품 <b>{parts.length}</b> · PCB <b>{boards.length}</b></span>
+          <div role="status" className={issues.length ? 'check-warn' : 'check-ok'}>
+            {issues.length ? <><AlertTriangle size={15} />간섭 {issues.length}건 · {issues[0].error}</> :
+              <><CircleCheck size={15} />배치 검증 통과</>}
+          </div>
+        </div>
         <div className="design-panels">
-          <section className="drawing-panel">
-            <div className="panel-top"><div><span className="panel-index">A / 2D EDITOR</span><h2>홀 위치 편집 · 하판 기준</h2></div><div className="panel-top-icon"><BoxSelect size={18} /></div></div>
-            <div className="editor-tools" role="group" aria-label="가공할 판">
-              <span className="tool-label">가공할 판</span>
+          <section id="drawing" className="drawing-panel">
+            <div className="panel-top">
+              <h2><BoxSelect size={17} />2D 도면</h2>
+              <div className="editor-tools" role="group" aria-label="가공할 판">
               <button className={settings.mountingPanel === 'top' ? 'active' : ''}
                 aria-pressed={settings.mountingPanel === 'top'} onClick={() => chooseMountingPanel('top')}>상판 가공</button>
               <button className={settings.mountingPanel === 'lid' ? 'active' : ''}
                 aria-pressed={settings.mountingPanel === 'lid'} onClick={() => chooseMountingPanel('lid')}>하판 가공</button>
             </div>
+            </div>
             <div className="face-tabs">
               {FACES.map(f => <button key={f.id} onClick={() => onFace(f.id)} className={activeFace === f.id ? 'active' : ''}><span>{f.number}</span>{faceLabel(f.id, settings)}<b className={issues.some(i => parts.some(p => p.id === i.id && p.face === f.id)) ? 'has-issue' : ''}>{parts.filter(p => p.face === f.id).length}</b></button>)}
             </div>
-            <div className="editor-tools"><span className="tool-label">AUTO LAYOUT</span><button onClick={() => autoSpace('u')} title="간섭 영역 기준 가로 균등 배치"><MoveHorizontal size={16} /> 가로 균등</button><button onClick={() => autoSpace('v')} title="간섭 영역 기준 세로 균등 배치"><MoveVertical size={16} /> 세로 균등</button>
-              <input type="file" ref={artworkInput} accept=".png,.jpg,.jpeg,.webp,.svg" aria-label="가공 이미지 파일" onChange={addArtwork} hidden />
-              <button className={`guides-toggle ${settings.showDimensions ? 'active' : ''}`} onClick={() => setSettings(s => ({ ...s, showDimensions: !s.showDimensions }))} title="거리 가이드 표시 전환">{settings.showDimensions ? <Eye size={16} /> : <EyeOff size={16} />}</button>
-            </div>
-            <div className="editor-tools" role="group" aria-label="이미지 가져오기">
-              <button type="button" disabled={artworkLoading} onClick={() => artworkInput.current?.click()}><ImagePlus size={16} />{artwork ? '이미지 교체' : '이미지 추가'}</button>
-              <select aria-label="이미지 색상 모드" value={artworkImport.colorLimit} disabled={artworkLoading}
-                onChange={event => updateArtworkImport({ colorLimit: Number(event.target.value) })}>
-                <option value={4}>최대 4색</option><option value={1}>단색</option>
-              </select>
-              <select aria-label="이미지 해상도" title="윤곽을 추출할 이미지의 긴 변" value={artworkImport.resolution} disabled={artworkLoading}
-                onChange={event => updateArtworkImport({ resolution: Number(event.target.value) })}>
-                {ARTWORK_RESOLUTIONS.map(resolution => <option key={resolution} value={resolution}>최대 {resolution} px</option>)}
-              </select>
-              <select aria-label="색 추출 알고리즘" value={artworkImport.paletteMethod} disabled={artworkLoading || artworkImport.colorLimit === 1}
-                onChange={event => updateArtworkImport({ paletteMethod: event.target.value })}>
-                <option value="dominant">대표색 우선</option>
-                <option value="medianCut">미디언 컷</option>
-                <option value="kMeans">K-평균</option>
-              </select>
-              {artworkLoading && <span className="tool-label" role="status">이미지 처리 중</span>}
+            <div className="editor-tools"><button onClick={() => autoSpace('u')} title="간섭 영역 기준 가로 균등 배치"><MoveHorizontal size={16} /> 가로 균등</button><button onClick={() => autoSpace('v')} title="간섭 영역 기준 세로 균등 배치"><MoveVertical size={16} /> 세로 균등</button>
+              <button className={`guides-toggle ${settings.showDimensions ? 'active' : ''}`} onClick={() => setSettings(s => ({ ...s, showDimensions: !s.showDimensions }))} title="거리 가이드 표시 전환">{settings.showDimensions ? <Eye size={16} /> : <EyeOff size={16} />} 거리 가이드</button>
             </div>
             <FaceDiagram settings={settings} parts={parts} face={activeFace} selectedId={selectedId} onSelect={selectPart} onMove={updatePart} showGuides={settings.showDimensions} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} onBoardMove={dragBoard} artwork={artwork} artworkPreview={artworkPreview} onArtworkChange={replaceArtwork} overlaps={overlaps} invalidParts={invalidParts} />
             <div className="panel-footnote"><span>{faceLabel(activeFace, settings)} / {currentParts.length}개 부품</span><span className="mono">{faceSize(settings.enclosure, activeFace).width.toFixed(1)} × {faceSize(settings.enclosure, activeFace).height.toFixed(1)} mm</span></div>
           </section>
-          <section className="model-panel">
-            <div className="panel-top"><div><span className="panel-index">B / 3D PREVIEW</span><h2>실시간 3D 모델</h2></div><div className="panel-top-icon"><Box size={18} /></div></div>
-            <div className="model-toolbar"><button onClick={() => setSettings(s => ({ ...s, showLid: !s.showLid }))} className={settings.showLid ? 'active' : ''}>{settings.showLid ? <Eye size={15} /> : <EyeOff size={15} />} 하판</button><button disabled={!settings.showLid} onClick={() => setSettings(s => ({ ...s, exploded: !s.exploded }))} className={settings.exploded ? 'active' : ''}><Layers3 size={15} /> 분해도</button><button onClick={() => setSettings(s => ({ ...s, xray: !s.xray }))} className={settings.xray ? 'active' : ''}><Eye size={15} /> 내부 보기</button><div className="model-toolbar-hint">ORBIT / ZOOM</div></div>
-            <ModelPreview model={model} computing={computing} settings={settings} preset={preset} parts={parts} selectedId={selectedId} onSelect={selectPart} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} cadAssets={cadAssets} artwork={artwork} showArtworkWarning={Boolean(artworkPreview && (artwork?.thinMode === 'warn' || showThickenWarning))} onToggleXray={() => setSettings(previous => ({...previous, xray: !previous.xray}))} overlaps={overlaps} invalidParts={invalidParts} />
-            <div className="panel-footnote"><span>CSG / 실제 관통 홀 반영</span><span className="mono">MM · STL READY</span></div>
+          <section id="preview" className="model-panel">
+            <div className="panel-top"><h2><Box size={17} />3D 미리보기</h2>
+            <div className="model-toolbar"><button aria-pressed={settings.showLid} onClick={() => setSettings(s => ({ ...s, showLid: !s.showLid }))} className={settings.showLid ? 'active' : ''}>{settings.showLid ? <Eye size={15} /> : <EyeOff size={15} />} 하판</button><button aria-pressed={settings.exploded} disabled={!settings.showLid} onClick={() => setSettings(s => ({ ...s, exploded: !s.exploded }))} className={settings.exploded ? 'active' : ''}><Layers3 size={15} /> 분해도</button><button aria-pressed={settings.xray} onClick={() => setSettings(s => ({ ...s, xray: !s.xray }))} className={settings.xray ? 'active' : ''}><Eye size={15} /> 내부 보기</button></div></div>
+            <ModelPreview model={model} computing={computing} settings={settings} preset={preset} parts={parts} selectedId={selectedId} onSelect={selectPart} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} cadAssets={cadAssets} artwork={decoration} showArtworkWarning={Boolean(artworkPreview && (artwork?.thinMode === 'warn' || showThickenWarning))} overlaps={overlaps} invalidParts={invalidParts} />
+
           </section>
         </div>
-        {artwork && <section className="artwork-controls" aria-label="가공 이미지 설정">
-          <div className="artwork-heading"><strong>{faceLabel('top', settings)} 이미지</strong><button type="button" onClick={removeArtwork}><Trash2 size={15} /> 이미지 삭제</button></div>
+        {artworkPreview && artworkPreview.layers.filter(layer => layer.captionColor).length < captions.length &&
+          <p className="artwork-width-warning" role="status">노브 글자가 잘려서 사라졌습니다. 위치와 크기를 확인하세요.</p>}
+        <section id="artwork" ref={imagePanel} tabIndex={-1} className="artwork-controls" aria-label="가공 이미지 설정">
+          <div className="artwork-heading">
+            <strong><ImagePlus size={16} /> {faceLabel('top', settings)} 이미지</strong>
+            {artwork && <button type="button" onClick={removeArtwork}><Trash2 size={15} /> 이미지 삭제</button>}
+          </div>
+            <div className="editor-tools image-import" role="group" aria-label="이미지 가져오기">
+              <input type="file" ref={artworkInput} accept=".png,.jpg,.jpeg,.webp,.svg" aria-label="가공 이미지 파일" onChange={addArtwork} hidden />
+              <button type="button" disabled={artworkLoading} onClick={() => artworkInput.current?.click()}>{artwork ? '이미지 교체' : '이미지 추가'}</button>
+              <label>색상 <select aria-label="이미지 색상 모드" value={artworkImport.colorLimit} disabled={artworkLoading}
+                onChange={event => updateArtworkImport({ colorLimit: Number(event.target.value) })}>
+                <option value={4}>최대 4색</option><option value={1}>단색</option>
+              </select></label>
+              <details className="image-advanced"><summary>추출 옵션</summary><label>해상도 <select aria-label="이미지 해상도" title="윤곽을 추출할 이미지의 긴 변" value={artworkImport.resolution} disabled={artworkLoading}
+                onChange={event => updateArtworkImport({ resolution: Number(event.target.value) })}>
+                {ARTWORK_RESOLUTIONS.map(resolution => <option key={resolution} value={resolution}>최대 {resolution} px</option>)}
+              </select></label>
+              <label>색 추출 <select aria-label="색 추출 알고리즘" value={artworkImport.paletteMethod} disabled={artworkLoading || artworkImport.colorLimit === 1}
+                onChange={event => updateArtworkImport({ paletteMethod: event.target.value })}>
+                <option value="dominant">대표색 우선</option>
+                <option value="medianCut">미디언 컷</option>
+                <option value="kMeans">K-평균</option>
+              </select></label>
+              </details>
+              {artworkLoading && <span className="tool-label" role="status">이미지 처리 중</span>}
+            </div>
+          {artwork && <>
           <div className="artwork-fields">
             <NumberField label="이미지 너비" value={round1(artwork.width)} min={Math.min(1, artworkWidthLimit)} max={artworkWidthLimit} onCommit={width => replaceArtwork({ width })} />
             <NumberField label="이미지 중심 X" value={round1(artwork.u)} min={-artworkXLimit} max={artworkXLimit} onCommit={u => replaceArtwork({ u })} />
             <NumberField label="이미지 중심 Z" value={round1(artwork.v)} min={-artworkZLimit} max={artworkZLimit} onCommit={v => replaceArtwork({ v })} />
-            <NumberField label="양각 높이" value={artwork.relief} min={0.2} max={2} onCommit={relief => replaceArtwork({ relief })} />
-            {artwork.colors ? artwork.colors.map((color, index) => <label key={index} className="artwork-color">이미지 색상 {index + 1}
-              <input type="color" value={color} onChange={event => {
-                const colors = [...artwork.colors];
-                colors[index] = event.target.value;
-                replaceArtwork({ colors });
-              }} />
-            </label>) : <label className="artwork-color">이미지 색상 <input type="color" value={artwork.color} onChange={event => replaceArtwork({ color: event.target.value })} /></label>}
+            <SurfaceMode flush={artwork.flush} onChange={flush => replaceArtwork({ flush })} />
             <label className="artwork-select">노즐 지름 <select value={artwork.nozzle} onChange={event => replaceArtwork({ nozzle: Number(event.target.value) })}>
               {ARTWORK_NOZZLES.map(diameter => <option key={diameter} value={diameter}>{diameter} mm</option>)}
             </select></label>
@@ -1384,8 +1465,32 @@ export default function App() {
               <option value="hide">미리보기와 3MF에서 제외</option>
               <option value="thicken">선택한 노즐에 맞게 굵게</option>
             </select></label>
+            {(artwork.colors ?? [artwork.color]).map((color, index) => {
+              const max = artwork.flush ? maxInlay(settings) : 2;
+              const depths = (artwork.colors ?? [color]).map((_, i) => artwork.depths?.[i] ?? artwork.relief);
+              const depth = Math.min(max, depths[index]);
+              const changeDepth = next => replaceArtwork(artwork.colors
+                ? { depths: depths.map((d, i) => i === index ? next : d) } : { relief: next });
+              return <div className="color-depth" key={index}>
+                <FilamentColor label={artwork.colors ? `이미지 색상 ${index + 1}` : '이미지 색상'}
+                  value={color} onChange={next => replaceArtwork(artwork.colors
+                    ? { colors: artwork.colors.map((current, i) => i === index ? next : current) }
+                    : { color: next })} />
+                <div className="depth-inputs">
+                  <NumberField label={artwork.flush ? '매립 깊이' : '양각 높이'} value={depth}
+                    min={0.2} max={max} onCommit={changeDepth} />
+                  <label className="artwork-select">층수 (0.2 mm)
+                    <select aria-label={`색상 ${index + 1} 층수`} value={depth} onChange={e => changeDepth(Number(e.target.value))}>
+                      {!Number.isInteger(depth * 5) && <option value={depth}>직접 지정</option>}
+                      {Array.from({ length: Math.floor(max * 5) }, (_, i) =>
+                        <option key={i} value={(i + 1) / 5}>{i + 1}층</option>)}
+                    </select>
+                  </label>
+                </div>
+              </div>;
+            })}
           </div>
-          <p>2D 도면에서 이미지 위쪽 핸들로 이동하고, 오른쪽 아래 핸들로 크기를 조절합니다.</p>
+          <p>위쪽 핸들로 이동하고 오른쪽 아래에서 크기를 조절하세요. 이미지와 글자는 3MF에만 포함됩니다.</p>
           {!artworkOriginal && <p>저장된 이미지의 색상 모드, 추출 알고리즘, 해상도를 바꾸려면 원본 파일을 다시 올려 주세요.</p>}
           {(artworkFillsWidth || artworkFillsHeight) && <p>{artworkFillsWidth && artworkFillsHeight
             ? '이미지가 판을 채우고 있습니다. 크기를 줄이면 이동할 수 있습니다.'
@@ -1400,18 +1505,12 @@ export default function App() {
             <input type="checkbox" checked={showThickenWarning} onChange={event => setShowThickenWarning(event.target.checked)} />
             3D에도 가는 영역 표시
           </label>}
-        </section>}
-        <div className="bottom-cards">
-          <div className="info-card"><div className="info-card-icon"><Settings2 size={18} /></div><div><span>PRINT PARAMETERS</span><strong>기본 출력 설정</strong><div className="parameter-inputs"><NumberField label="벽 두께" value={settings.wall} min={2} max={5} onCommit={wall => setSettings(s => ({ ...s, wall }))} /><NumberField label="하판 두께" value={settings.lidThickness} min={2.6} max={6} onCommit={lidThickness => setSettings(s => ({ ...s, lidThickness }))} /></div></div></div>
-          <div className="info-card"><div className="info-card-icon"><Ruler size={18} /></div><div><span>SAFE SPACING</span><strong>간격 기준</strong><div className="parameter-inputs"><NumberField label="벽 여유" value={settings.edgeClearance} min={1.5} max={10} onCommit={edgeClearance => setSettings(s => ({ ...s, edgeClearance }))} /><NumberField label="부품 간격" value={settings.partGap} min={0} max={10} onCommit={partGap => setSettings(s => ({ ...s, partGap }))} /></div></div></div>
-          <div className={`info-card validation-card ${issues.length ? 'warn' : 'pass'}`}><div className="info-card-icon">{issues.length ? <AlertTriangle size={18} /> : <CircleCheck size={18} />}</div><div><span>DESIGN VALIDATION</span><strong>{issues.length ? `${issues.length}개 간섭 확인 필요` : '배치 검증 통과'}</strong><p>{issues.length ? issues[0].error : '부품 간섭 영역과 벽 여유를 확인했습니다.'}</p></div></div>
-        </div>
-        <div className="engineering-notes"><Info size={15}/><span>슬림 M3 기둥은 하몬드 도면의 <b>평면 내경 및 코너 여유를 참고해 설계</b>했습니다. 전체 내부 높이·내벽 구배와 제조사 제품의 기계적 호환성을 검증한 것은 아닙니다. 특히 3D 프린트 M3 나사는 강도가 낮을 수 있어 테스트 출력 후 금속 M3 나사 사용도 고려하세요.</span></div>
+          </>}
+        </section>
         {notification && <div className={`toast ${notification.tone}`} role="status"><span>{notification.tone === 'error' ? <AlertTriangle size={17}/> : <CircleCheck size={17}/>}</span>{notification.text}<button onClick={() => setNotification(null)} aria-label="알림 닫기"><X size={15}/></button></div>}
       </main>
       {selectedBoard ? <PCBInspector board={selectedBoard} boards={boards} settings={settings} preset={preset} onUpdate={updateBoard} onDelete={removeBoard} issueCount={issues.length} /> :
         <Inspector selected={selected} parts={parts} settings={settings} onUpdate={updatePart} onDuplicate={duplicatePart} onDelete={deletePart} issues={issues} cadAssets={cadAssets} onCatalogCad={onCatalogCad} onLocalCad={onLocalCad} onRemoveCad={onRemoveCad} onAdjustCad={onAdjustCad} cadLoading={cadLoading} cadErrors={cadErrors} />}
     </div>
-    <footer className="footer"><span>© PEDALFORM · 3D PRINTABLE ENCLOSURE DESIGN</span><span>LOCAL-FIRST <b>·</b> MILLIMETERS <b>·</b> BROWSER-BASED</span><span>V 0.4.5 / JACK CAD + POT ROTATION</span></footer>
   </div>;
 }

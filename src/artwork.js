@@ -70,6 +70,9 @@ export function sanitizeArtwork(raw, preset) {
     u: Number(raw.u) || 0,
     v: Number(raw.v) || 0,
     relief: Math.min(2, Math.max(0.2, Number(raw.relief) || 0.6)),
+    flush: raw.flush === true,
+    ...(image.layers && Array.isArray(raw.depths) && { depths: image.layers.map((_, i) =>
+      Math.min(2, Math.max(0.2, Number(raw.depths[i]) || Number(raw.relief) || 0.6))) }),
     color: artworkColor(raw.color),
     ...(ARTWORK_RESOLUTIONS.includes(raw.resolution) && { resolution: raw.resolution }),
     ...(ARTWORK_PALETTE_METHODS.includes(raw.paletteMethod) && { paletteMethod: raw.paletteMethod }),

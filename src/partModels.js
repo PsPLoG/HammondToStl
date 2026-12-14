@@ -195,6 +195,12 @@ function makePedalPartsPot(part, wall) {
   addCylinder(knobDiameter(part) / 2, knobHeight, 1.1 + knobHeight / 2, grip);
   const pointer = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.14, mini ? 3.9 : knobDiameter(part) * 0.35), metal);
   pointer.position.set(0, 1.15 + knobHeight, mini ? 0 : knobDiameter(part) * 0.27);
+  // The housing can turn to clear a jack. The knob index stays at twelve o'clock.
+  pointer.name = 'knob-index';
+  pointer.position.z *= -1;
+  const indexRotation = THREE.MathUtils.degToRad(part.potAngle ?? 0);
+  pointer.position.applyAxisAngle(new THREE.Vector3(0, 1, 0), indexRotation);
+  pointer.rotation.y = indexRotation;
   root.add(pointer);
   const tabStart = mini ? 4 : 6;
   const tabEnd = mini ? 7 : pinThroughBoard ? 9 : 8.5;

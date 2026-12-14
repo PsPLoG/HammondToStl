@@ -20,12 +20,12 @@ function nearestColor(color, palette) {
   return nearest;
 }
 
-export function keepArtworkColors(next, previous, edited) {
+export function keepArtworkColors(next, previous, edited, fallback) {
   const rgb = color => [1, 3, 5].map(index => Number.parseInt(color.slice(index, index + 2), 16));
   const distances = next.flatMap((color, newIndex) => previous.map((oldColor, oldIndex) => ({
     newIndex, oldIndex, distance: colorDistance(rgb(color), rgb(oldColor)),
   }))).sort((a, b) => a.distance - b.distance);
-  const colors = [...next];
+  const colors = fallback === undefined ? [...next] : next.map(() => fallback);
   const matched = new Set(), used = new Set();
   for (const { newIndex, oldIndex, distance } of distances) {
     if (distance > 64 ** 2 || matched.has(newIndex) || used.has(oldIndex)) continue;

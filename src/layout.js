@@ -91,6 +91,11 @@ export function issueForPart(part, parts, settings) {
       Math.max(body.top - v, v - body.bottom, 0),
     ) < radius - 0.01)) return '내부 부품 몸체가 케이스 체결부와 겹칩니다.';
   }
+  return spacingIssue(part, parts, settings);
+}
+
+export function spacingIssue(part, parts, settings) {
+  const body = panelBody(part);
   const conflict = parts.find(p => p.face === part.face && p.id !== part.id &&
     Math.hypot(p.u - part.u, p.v - part.v) < (clearanceDiameter(p) + clearanceDiameter(part)) / 2 + settings.partGap - 0.01);
   if (conflict) return `다른 부품과 필요한 간격 ${mm(settings.partGap)}이 부족합니다.`;

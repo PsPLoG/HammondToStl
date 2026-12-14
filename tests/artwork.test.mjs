@@ -345,3 +345,46 @@ test('lid relief stays outside the mounting face, clears its drill, and is group
     [body, lid, relief].forEach(object => object.geometry.dispose());
   }
 });
+
+function meshVolume({ geometry }) {
+  const point = i => new THREE.Vector3().fromBufferAttribute(geometry.attributes.position, geometry.index.getX(i));
+  let sum = 0;
+  for (let i = 0; i < geometry.index.count; i += 3) sum += point(i).dot(point(i + 1).cross(point(i + 2))) / 6;
+  return sum;
+}
+
+for (const mountingPanel of ['top', 'lid']) {
+  test('flush colors replace equal panel volume at independent depths on ' + mountingPanel, async () => {
+    const settings = { ...DEFAULT_SETTINGS, mountingPanel };
+    const artwork = sanitizeArtwork({
+      maskWidth: 20, maskHeight: 10, width: 20, flush: true, depths: [0.4, 1],
+      colors: ['#ffffff', '#000000'], layers: [
+        { outline: [[0,0,10,0,10,10,0,10]] }, { outline: [[10,0,20,0,20,10,10,10]] },
+      ],
+    }, preset);
+    const lid = mountingPanel === 'lid';
+    const panel = await (lid ? buildLid : buildShell)(preset, settings);
+    const { panelMesh, layers } = await buildArtwork(preset, [], artwork, { settings });
+    assert.ok(Math.abs(meshVolume(panel) - meshVolume(panelMesh) - 140) < 0.01);
+    for (const { mesh, colorIndex } of layers) {
+      mesh.geometry.computeBoundingBox();
+      const bounds = mesh.geometry.boundingBox;
+      assert.ok(Math.abs(lid ? bounds.min.y + settings.lidThickness : bounds.max.y - preset.h) < 1e-5);
+      assert.ok(Math.abs(bounds.max.y - bounds.min.y - artwork.depths[colorIndex]) < 1e-5);
+    }
+    const raised = await buildArtwork(preset, [], { ...artwork, flush: false }, { settings });
+    assert.equal(raised.panelMesh, undefined);
+    assert.ok(Math.abs(meshVolume(raised.layers[0].mesh) - 40) < 0.01);
+    assert.ok(Math.abs(meshVolume(raised.layers[1].mesh) - 100) < 0.01);
+  });
+}
+
+test('knob captions work alone and reserve their area over the image', async () => {
+  const captions = [{ rows: ['1'], width: 2, u: 0, v: 0, color: '#ffffff', relief: 0.4 }];
+  const options = { settings: DEFAULT_SETTINGS, preview: true };
+  const alone = await buildArtwork(preset, [], { layers: [], captions }, options);
+  assert.equal(alone.layers[0].captionColor, '#ffffff');
+  assert.ok(alone.layers[0].path);
+  const combined = await buildArtwork(preset, [], { rows: ['1'], width: 10, u: 0, v: 0, relief: 1, captions }, options);
+  assert.ok(Math.abs(meshVolume(combined.layers[1].mesh) - 96) < 0.01);
+});

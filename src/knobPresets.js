@@ -162,3 +162,13 @@ export function applyKnobPreset(count, parts, settings, checkPosition = () => tr
   const needsAdjustment = positioned.some(part => issueForPart(part, draft, settings) || !checkPosition(part));
   return { parts: draft, count, rows, layout: rows.join('·'), firstRow, pitch, rowPitch, needsAdjustment };
 }
+
+// An editable draft may still collide. Only offer validated layouts in the menu.
+export function knobPresetOptions(count, parts, settings, checkPosition, variant) {
+  const plan = applyKnobPreset(count, parts, settings, checkPosition, variant);
+  if (!plan.needsAdjustment) return plan;
+  const unavailable = { count, parts, needsAdjustment: true };
+  if (count < 5 || variant === 'potDip') return unavailable;
+  const mini = applyKnobPreset(count, parts, settings, checkPosition, 'potDip');
+  return mini.needsAdjustment ? unavailable : { ...unavailable, mini };
+}

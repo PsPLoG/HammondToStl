@@ -355,3 +355,12 @@ test('16 mm right-angle DIP models PCB pins and solder type models three solder 
     });
   }
 });
+
+test('turning the internal terminals keeps the knob index at twelve o’clock', () => {
+  for (const potAngle of [0, 90, 180, 270]) {
+    const part = setHardwarePreset({ type: 'potentiometer', face: 'top', u: 0, v: 0, potAngle }, 'potSolder');
+    const model = makePartReference(part, preset, wall);
+    const index = model.getObjectByName('knob-index').getWorldPosition(new THREE.Vector3());
+    assert.ok(Math.abs(index.x) < 1e-6 && index.z < 0);
+  }
+});

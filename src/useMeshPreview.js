@@ -38,7 +38,7 @@ export function useMeshPreview(kind, key, inputs) {
           } else {
             const { layers, ...graphic } = data.result;
             const restored = layers.map(({ geometry, ...layer }) => ({ ...layer, mesh: restore(geometry) }));
-            setPreview({ key, artwork: { ...graphic, layers: restored } });
+            setPreview({ key, artwork: { ...graphic, panel: restore(graphic.panel), layers: restored } });
           }
         };
         worker.current.onerror = event => {
@@ -61,6 +61,7 @@ export function useMeshPreview(kind, key, inputs) {
   useEffect(() => () => {
     preview?.shell?.geometry.dispose();
     preview?.lid?.geometry.dispose();
+    preview?.artwork?.panel?.geometry.dispose();
     preview?.artwork?.layers.forEach(({ mesh }) => mesh.geometry.dispose());
   }, [preview]);
   return preview;

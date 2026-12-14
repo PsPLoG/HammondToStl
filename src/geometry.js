@@ -106,7 +106,10 @@ export function makeCornerWebGeometry(web, height) {
 }
 
 export function buildShell(preset, settings, parts = []) {
-  return buildSolidMesh(({ Manifold, keep, extrude, cylinder }) => {
+  return buildSolidMesh(ctx => makeShell(preset, settings, parts, ctx));
+}
+
+function makeShell(preset, settings, parts, { Manifold, keep, extrude, cylinder }) {
     const { w, l, h, radius } = preset;
     const t = settings.wall;
     const mounting = getFastenerLayout(preset, settings);
@@ -125,7 +128,6 @@ export function buildShell(preset, settings, parts = []) {
       [x, (boreDepth - 0.6) / 2, z]));
     const holes = panelCutters(preset, settings, parts, false, cylinder);
     return keep(Manifold.difference([body, ...bores, ...holes]));
-  });
 }
 
 function panelCutters(preset, settings, parts, onLid, cylinder) {
@@ -139,7 +141,10 @@ function panelCutters(preset, settings, parts, onLid, cylinder) {
 }
 
 export function buildLid(preset, settings, parts = []) {
-  return buildSolidMesh(({ Manifold, keep, place, extrude, cylinder }) => {
+  return buildSolidMesh(ctx => makeLid(preset, settings, parts, ctx));
+}
+
+function makeLid(preset, settings, parts, { Manifold, keep, place, extrude, cylinder }) {
     const { w, l, radius } = preset;
     const t = settings.lidThickness;
     const plate = extrude(roundedRectangle(w, l, radius), t, -t);
@@ -158,7 +163,6 @@ export function buildLid(preset, settings, parts = []) {
       [x, -depth / 2 + (isScrew ? 0 : 0.3), z]));
     const holes = panelCutters(preset, settings, parts, true, cylinder);
     return keep(Manifold.difference([lid, ...bores, ...holes]));
-  });
 }
 
 function sectionPath(section) {
@@ -275,7 +279,8 @@ function artworkSection(artwork, CrossSection, keep) {
 
 export function buildArtwork(preset, parts, artwork, { preview = false, settings } = {}) {
   const onLid = settings?.mountingPanel === 'lid';
-  return withSolidKernel(({ Manifold, CrossSection, keep, place }) => {
+  return withSolidKernel(ctx => {
+    const { Manifold, CrossSection, keep, place } = ctx;
     const outline = roundedRectangle(preset.w - 1, preset.l - 1, preset.radius - 0.5);
     const panel = keep(CrossSection.ofPolygons([outline.getPoints(10).map(({ x, y }) => [x, y])], 'NonZero'));
     const holes = parts.filter(part => part.face === 'top' && part.hole > 0).map(part => {
@@ -289,10 +294,12 @@ export function buildArtwork(preset, parts, artwork, { preview = false, settings
       }
     }
     const allowed = keep(CrossSection.difference([panel, ...holes]));
-    const sources = artwork.layers ?? [artwork];
+    const labels = artwork.captions ?? [];
+    const sources = [...labels, ...(artwork.layers ?? [artwork])];
+    const inserts = [];
     const originals = [];
     for (const source of sources) {
-      const image = artworkSection({ ...artwork, outline: source.outline }, CrossSection, keep);
+      const image = artworkSection(originals.length < labels.length ? source : { ...artwork, outline: source.outline }, CrossSection, keep);
       const clipped = keep(CrossSection.intersection(image, allowed));
       originals.push(originals.length ? keep(CrossSection.difference([clipped, ...originals])) : clipped);
     }
@@ -302,24 +309,37 @@ export function buildArtwork(preset, parts, artwork, { preview = false, settings
     const occupied = [];
     let thinPath = '', removed = false, thickened = false;
     try {
-      originals.forEach((original, colorIndex) => {
+      originals.forEach((original, index) => {
+        const colorIndex = index - labels.length;
+        const caption = labels[index];
         if (original.isEmpty()) return;
         // Leave every other color's original area reserved when growing strokes.
         const growthArea = artwork.thinMode === 'thicken' && originals.length > 1 ?
-          keep(CrossSection.difference([allowed, ...originals.slice(colorIndex + 1), ...occupied])) : allowed;
-        const result = nozzleArtwork(original, growthArea, artwork, preview, CrossSection, keep);
+          keep(CrossSection.difference([allowed, ...originals.slice(index + 1), ...occupied])) : allowed;
+        const result = caption ? { section: original } : nozzleArtwork(original, growthArea, artwork, preview, CrossSection, keep);
         const { section, thin } = result;
         if (preview && thin && thin.area() > MIN_THIN_AREA) thinPath += sectionPath(thin);
         removed ||= Boolean(result.removed);
         thickened ||= Boolean(result.thickened);
         if (section.isEmpty()) return;
         const path = preview ? sectionPath(section) : '';
-        const mesh = solidMesh(place(Manifold.extrude(section, artwork.relief), [0, base, 0], [onLid ? 90 : -90, 0, 0]));
-        layers.push({ mesh, path, colorIndex });
+        const flush = (caption ?? artwork).flush;
+        const requested = caption?.relief ?? artwork.depths?.[colorIndex] ?? artwork.relief;
+        const thickness = onLid ? settings.lidThickness : settings?.wall ?? 2;
+        const depth = flush ? Math.min(requested, thickness - 0.4) : requested;
+        const origin = base + (flush ? (onLid ? depth : -depth) : 0);
+        const solid = place(Manifold.extrude(section, depth), [0, origin, 0], [onLid ? 90 : -90, 0, 0]);
+        if (flush) inserts.push(solid);
+        layers.push({ mesh: solidMesh(solid), path, colorIndex, captionColor: caption?.color });
         occupied.push(section);
       });
+      let panelMesh;
+      if (inserts.length) {
+        const panelSolid = (onLid ? makeLid : makeShell)(preset, settings, parts, ctx);
+        panelMesh = solidMesh(keep(Manifold.difference([panelSolid, ...inserts])));
+      }
       return {
-        layers,
+        panelMesh, layers,
         mesh: artwork.layers ? null : layers[0]?.mesh ?? null,
         path: layers.map(layer => layer.path).join(''),
         thinPath,
@@ -491,7 +511,7 @@ export function create3MFArchive(shell, lid, relief = null, color = null, mounti
   // files which are arranged independently for printing.
   const layers = Array.isArray(relief) ? relief : relief ? [{ mesh: relief, color }] : [];
   const artworkParts = layers.map((layer, index) => ({ ...layer, id: index + 4, material: index + 2,
-    name: layer.colorIndex === undefined ? 'Artwork' : `Artwork ${layer.colorIndex + 1}` }));
+    name: layer.colorIndex < 0 ? `Knob Text ${-layer.colorIndex}` : layer.colorIndex === undefined ? 'Artwork' : `Artwork ${layer.colorIndex + 1}` }));
   const assemblyId = artworkParts.length + 4;
   const artworkMaterial = artworkParts.map(part => `<base name="${part.name}" displaycolor="${artworkColor(part.color)}FF"/>`).join('');
   const onLid = mountingPanel === 'lid';
