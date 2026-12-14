@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 
@@ -20,6 +21,8 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     runs-on: ubuntu-latest
+    env:
+      PAGES_ARTIFACT: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,9 +39,32 @@ jobs:
       - name: Configure Pages
         uses: actions/configure-pages@v5
       - name: Upload Pages artifact
+        id: upload
         uses: actions/upload-pages-artifact@v3
         with:
+          name: ${{ env.PAGES_ARTIFACT }}
           path: dist
+      - name: Wait for the uploaded Pages artifact
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$PAGES_ARTIFACT"
+          for delay in 5 5 10 15 20 30 30; do
+            sleep "$delay"
+            if gh api "$endpoint" | jq -e --arg id "$ARTIFACT_ID" --arg name "$PAGES_ARTIFACT" '
+              [.artifacts[] | select(.name == $name and (.expired | not))] |
+              length == 1 and (.[0].id | tostring) == $id
+            ' > /dev/null; then
+              echo "Pages artifact $PAGES_ARTIFACT ($ARTIFACT_ID) is available"
+              exit 0
+            fi
+          done
+          echo "::error::Pages artifact $PAGES_ARTIFACT ($ARTIFACT_ID) was not available"
+          exit 1
       - name: Deploy to Pages
         id: deploy
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT }}
