@@ -165,7 +165,7 @@ function SegmentedTabs({ items, value, onChange, dense = false }) {
   </div>;
 }
 
-function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, showGuides, boards, selectedBoardId, onBoardSelect, onBoardMove, artwork, artworkPreview, onArtworkChange, overlaps, invalidParts }) {
+function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, showGuides, boards, selectedBoardId, onBoardSelect, onBoardMove, artwork, artworkPreview, onArtworkSelect, onArtworkChange, overlaps, invalidParts }) {
   const svgRef = useRef(null);
   const artworkMoveRef = useRef(null);
   const dragging = useRef(null);
@@ -225,6 +225,7 @@ function FaceDiagram({ settings, parts, face, selectedId, onSelect, onMove, show
     if (e.button !== 0 || dragging.current) return;
     e.stopPropagation();
     e.preventDefault();
+    onArtworkSelect();
     (resize ? e.currentTarget : artworkMoveRef.current)?.focus({ preventScroll: true });
     const raw = toLocal(e);
     dragging.current = { kind: 'artwork', start: artwork, raw, resize, pointerId: e.pointerId };
@@ -836,8 +837,7 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
   const issueCount = issues.length;
   const spec = selected && hardwarePreset(selected);
   const body = selected?.type === 'audioJack' ? jackVariant(selected).body : spec?.body;
-  return <aside id="part-inspector" className="inspector">
-    <div className="inspector-head"><h2>속성 및 측정</h2></div>
+  return <>
     {!selected ? <div className="empty-inspector"><div className="empty-inspector-icon"><MousePointer2 size={25} /></div><h3>부품을 선택하세요</h3><p>2D 도면에서 부품을 클릭하면<br />좌표, 가공 치수, 벽 간격이 표시됩니다.</p></div> : <div className="inspector-body">
       <div className="selected-meta"><div className="inspector-symbol" style={{ '--accent': COMPONENTS[selected.type].color }}>{COMPONENTS[selected.type].glyph}</div><div><h3>{COMPONENTS[selected.type].label}</h3><small>{faceLabel(selected.face, settings)} · {componentCode(selected)}</small></div></div>
       <div className="inspector-section"><h4><Crosshair size={15} /> 위치 </h4><div className="two-fields">
@@ -927,13 +927,12 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
       <div className="inspect-actions"><button onClick={() => onDuplicate(selected.id)}><Copy size={15} /> 복제</button><button className="delete" onClick={() => onDelete(selected.id)}><Trash2 size={15} /> 삭제</button></div>
     </div>}
     <div className="inspector-bottom"><div className="inspector-bottom-top"><span>LAYOUT CHECK</span><strong>{issueCount === 0 ? 'PASS' : `${issueCount} ISSUES`}</strong></div><p>{issueCount ? '충돌 또는 벽 간격 부족이 있습니다. 수정하면 STL을 내보낼 수 있습니다.' : '설계된 부품 간 기본 간격이 확인되었습니다.'}</p></div>
-  </aside>;
+  </>;
 }
 
 function PCBInspector({ board, boards, preset, settings, onUpdate, onDelete, issueCount }) {
   const issue = checkPCBLayout(boards, preset, settings, getFastenerLayout(preset, settings)).find(i => i.id === board.id);
-  return <aside id="part-inspector" className="inspector">
-    <div className="inspector-head"><h2>PCB 치수 및 위치</h2></div>
+  return <>
     <div className="inspector-body">
       <div className="selected-meta"><div className="pcb-inspector-icon"><Layers3 size={24} /></div>
         <div><span>SELECTED CIRCUIT BOARD</span><h3>{board.name}</h3><small>내부 공간 검토용 가상 기판</small></div></div>
@@ -953,7 +952,7 @@ function PCBInspector({ board, boards, preset, settings, onUpdate, onDelete, iss
       <div className="inspect-actions"><button className="delete" onClick={() => onDelete(board.id)}><Trash2 size={15} /> PCB 삭제</button></div>
     </div>
     <div className="inspector-bottom"><div className="inspector-bottom-top"><span>LAYOUT CHECK</span><strong>{issueCount === 0 ? 'PASS' : issueCount + ' ISSUES'}</strong></div><p>STL 출력에는 기판을 포함하지 않습니다.</p></div>
-  </aside>;
+  </>;
 }
 
 export default function App() {
@@ -967,7 +966,19 @@ export default function App() {
   const [artworkLoading, setArtworkLoading] = useState(false);
   const [showThickenWarning, setShowThickenWarning] = useState(false);
   const artworkInput = useRef(null);
-  const imagePanel = useRef(null);
+  const [imageTab, setImageTab] = useState(false);
+  const inspectorRef = useRef(null);
+  const openInspector = image => {
+    setImageTab(image);
+    requestAnimationFrame(() => {
+      const panel = inspectorRef.current;
+      panel?.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
+      if (window.matchMedia('(max-width: 1180px)').matches) panel?.scrollIntoView({ block: 'start' });
+    });
+  };
+  useLayoutEffect(() => {
+    if (inspectorRef.current) inspectorRef.current.scrollTop = 0;
+  }, [imageTab]);
   const artworkRequest = useRef(0);
   const [cadAssets, setCadAssets] = useState({});
   const [cadLoading, setCadLoading] = useState({});
@@ -995,8 +1006,8 @@ export default function App() {
   const invalidParts = useMemo(() => new Set(issues.map(issue => issue.id)), [issues]);
   const selected = parts.find(p => p.id === selectedId) ?? null;
   const selectedBoard = boards.find(b => b.id === selectedBoardId) ?? null;
-  const selectPart = id => { setSelectedId(id); setSelectedBoardId(null); };
-  const selectBoard = id => { setSelectedId(null); setSelectedBoardId(id); setActiveFace('top'); };
+  const selectPart = id => { if (id) setImageTab(false); setSelectedId(id); setSelectedBoardId(null); };
+  const selectBoard = id => { setImageTab(false); setSelectedId(null); setSelectedBoardId(id); setActiveFace('top'); };
   const chooseMountingPanel = mountingPanel => {
     setSettings(previous => ({ ...previous, mountingPanel, showLid: true, exploded: false }));
     setActiveFace('top');
@@ -1107,6 +1118,7 @@ export default function App() {
         nozzle: previous.nozzle, thinMode: previous.thinMode,
       }, preset) : next);
       setActiveFace('top');
+      if (!previousSource) setImageTab(true);
       notify(previousSource ? '이미지 설정을 적용했습니다.' : '이미지를 추가했습니다.');
     } catch (error) {
       if (request === artworkRequest.current) {
@@ -1198,6 +1210,7 @@ export default function App() {
       if (!next || next.hardwareVariant !== part.hardwareVariant) onRemoveCad(part.id);
     }
     setParts(result.parts);
+    setImageTab(false);
     setSelectedId(result.parts.find(p => p.type === 'potentiometer' && p.face === 'top')?.id ?? null);
     setSelectedBoardId(null);
     setActiveFace('top');
@@ -1254,6 +1267,7 @@ export default function App() {
       clearProjectCad();
       setArtwork(json.artwork);
       setArtworkImport(artworkImportOptions(json.artwork));
+      setImageTab(false);
       setSettings(json.settings); setParts(json.parts); setBoards(json.boards); setActiveFace('top'); setSelectedId(null); setSelectedBoardId(null);
       notify('프로젝트를 불러왔습니다.');
     } catch {
@@ -1269,7 +1283,7 @@ export default function App() {
     setBoards([]); setSelectedBoardId(null);
     removeArtwork();
     setArtworkImport(DEFAULT_ARTWORK_IMPORT);
-    setActiveFace('top'); setSelectedId('foot-1');
+    setImageTab(false); setActiveFace('top'); setSelectedId('foot-1');
     notify('기본 설계를 복원했습니다.');
   };
   const exportAll = () => {
@@ -1329,7 +1343,7 @@ export default function App() {
   const currentParts = parts.filter(p => p.face === activeFace);
   useEffect(() => {
     const onKey = e => {
-      if ((!selectedId && !selectedBoardId) || e.altKey || e.metaKey || e.ctrlKey) return;
+      if (imageTab || e.target instanceof HTMLSelectElement || (!selectedId && !selectedBoardId) || e.altKey || e.metaKey || e.ctrlKey) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target?.isContentEditable) return;
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
@@ -1355,7 +1369,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedId, selectedBoardId, settings, parts, boards]);
+  }, [imageTab, selectedId, selectedBoardId, settings, parts, boards]);
 
   return <div className="app-shell">
     <header id="design-tools" className="topbar">
@@ -1373,10 +1387,7 @@ export default function App() {
         </button>
       </div>
       </div>
-      <TopMenu onImage={() => {
-        imagePanel.current?.focus({ preventScroll: true });
-        imagePanel.current?.scrollIntoView({ block: 'start' });
-      }} settings={settings} setSettings={setSettings} face={activeFace} parts={parts} onAdd={addPart}
+      <TopMenu onImage={() => openInspector(true)} settings={settings} setSettings={setSettings} face={activeFace} parts={parts} onAdd={addPart}
         boards={boards} cadAssets={cadAssets} selectedBoardId={selectedBoardId} onSelectBoard={selectBoard}
         onAddBoard={addBoard} onRemoveBoard={removeBoard} onPreset={setKnobPreset} />
     </header>
@@ -1385,8 +1396,8 @@ export default function App() {
       <a href="#design-tools">도구</a>
       <a href="#drawing">2D 도면</a>
       <a href="#preview">3D 보기</a>
-      <a href="#artwork">이미지</a>
-      <a href="#part-inspector">속성</a>
+      <button onClick={() => openInspector(true)}>이미지</button>
+      <button onClick={() => openInspector(false)}>속성</button>
     </nav>
     <div className="app-layout">
       <main className="workbench">
@@ -1414,7 +1425,7 @@ export default function App() {
             <div className="editor-tools"><button onClick={() => autoSpace('u')} title="간섭 영역 기준 가로 균등 배치"><MoveHorizontal size={16} /> 가로 균등</button><button onClick={() => autoSpace('v')} title="간섭 영역 기준 세로 균등 배치"><MoveVertical size={16} /> 세로 균등</button>
               <button className={`guides-toggle ${settings.showDimensions ? 'active' : ''}`} onClick={() => setSettings(s => ({ ...s, showDimensions: !s.showDimensions }))} title="거리 가이드 표시 전환">{settings.showDimensions ? <Eye size={16} /> : <EyeOff size={16} />} 거리 가이드</button>
             </div>
-            <FaceDiagram settings={settings} parts={parts} face={activeFace} selectedId={selectedId} onSelect={selectPart} onMove={updatePart} showGuides={settings.showDimensions} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} onBoardMove={dragBoard} artwork={artwork} artworkPreview={artworkPreview} onArtworkChange={replaceArtwork} overlaps={overlaps} invalidParts={invalidParts} />
+            <FaceDiagram settings={settings} parts={parts} face={activeFace} selectedId={selectedId} onSelect={selectPart} onMove={updatePart} showGuides={settings.showDimensions} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} onBoardMove={dragBoard} artwork={artwork} artworkPreview={artworkPreview} onArtworkSelect={() => setImageTab(true)} onArtworkChange={replaceArtwork} overlaps={overlaps} invalidParts={invalidParts} />
             <div className="panel-footnote"><span>{faceLabel(activeFace, settings)} / {currentParts.length}개 부품</span><span className="mono">{faceSize(settings.enclosure, activeFace).width.toFixed(1)} × {faceSize(settings.enclosure, activeFace).height.toFixed(1)} mm</span></div>
           </section>
           <section id="preview" className="model-panel">
@@ -1426,7 +1437,30 @@ export default function App() {
         </div>
         {artworkPreview && artworkPreview.layers.filter(layer => layer.captionColor).length < captions.length &&
           <p className="artwork-width-warning" role="status">노브 글자가 잘려서 사라졌습니다. 위치와 크기를 확인하세요.</p>}
-        <section id="artwork" ref={imagePanel} tabIndex={-1} className="artwork-controls" aria-label="가공 이미지 설정">
+        {notification && <div className={`toast ${notification.tone}`} role="status"><span>{notification.tone === 'error' ? <AlertTriangle size={17}/> : <CircleCheck size={17}/>}</span>{notification.text}<button onClick={() => setNotification(null)} aria-label="알림 닫기"><X size={15}/></button></div>}
+      </main>
+      <aside id="part-inspector" ref={inspectorRef} className="inspector">
+        <div className="inspector-tabs" role="tablist" aria-label="설계 속성"
+          onKeyDown={event => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            openInspector(event.key === 'Home' ? false : event.key === 'End' ? true : !imageTab);
+          }}>
+          <button role="tab" id="part-tab" aria-selected={!imageTab} aria-controls="part-properties"
+            tabIndex={imageTab ? -1 : 0} onClick={() => setImageTab(false)}>
+            <Ruler size={15} />{selectedBoard ? 'PCB 속성' : '부품 속성'}
+          </button>
+          <button role="tab" id="image-tab" aria-selected={imageTab} aria-controls="artwork"
+            tabIndex={imageTab ? 0 : -1} onClick={() => setImageTab(true)}>
+            <ImagePlus size={15} />이미지
+          </button>
+        </div>
+        <section role="tabpanel" id="part-properties" aria-labelledby="part-tab" hidden={imageTab}>
+      {selectedBoard ? <PCBInspector board={selectedBoard} boards={boards} settings={settings} preset={preset} onUpdate={updateBoard} onDelete={removeBoard} issueCount={issues.length} /> :
+        <Inspector selected={selected} parts={parts} settings={settings} onUpdate={updatePart} onDuplicate={duplicatePart} onDelete={deletePart} issues={issues} cadAssets={cadAssets} onCatalogCad={onCatalogCad} onLocalCad={onLocalCad} onRemoveCad={onRemoveCad} onAdjustCad={onAdjustCad} cadLoading={cadLoading} cadErrors={cadErrors} />}
+        </section>
+        <section id="artwork" role="tabpanel" aria-labelledby="image-tab" hidden={!imageTab} className="artwork-controls">
           <div className="artwork-heading">
             <strong><ImagePlus size={16} /> {faceLabel('top', settings)} 이미지</strong>
             {artwork && <button type="button" onClick={removeArtwork}><Trash2 size={15} /> 이미지 삭제</button>}
@@ -1451,6 +1485,7 @@ export default function App() {
               </details>
               {artworkLoading && <span className="tool-label" role="status">이미지 처리 중</span>}
             </div>
+          {!artwork && <p>PNG, JPG, WebP, SVG · 최대 10 MB</p>}
           {artwork && <>
           <div className="artwork-fields">
             <NumberField label="이미지 너비" value={round1(artwork.width)} min={Math.min(1, artworkWidthLimit)} max={artworkWidthLimit} onCommit={width => replaceArtwork({ width })} />
@@ -1507,10 +1542,7 @@ export default function App() {
           </label>}
           </>}
         </section>
-        {notification && <div className={`toast ${notification.tone}`} role="status"><span>{notification.tone === 'error' ? <AlertTriangle size={17}/> : <CircleCheck size={17}/>}</span>{notification.text}<button onClick={() => setNotification(null)} aria-label="알림 닫기"><X size={15}/></button></div>}
-      </main>
-      {selectedBoard ? <PCBInspector board={selectedBoard} boards={boards} settings={settings} preset={preset} onUpdate={updateBoard} onDelete={removeBoard} issueCount={issues.length} /> :
-        <Inspector selected={selected} parts={parts} settings={settings} onUpdate={updatePart} onDuplicate={duplicatePart} onDelete={deletePart} issues={issues} cadAssets={cadAssets} onCatalogCad={onCatalogCad} onLocalCad={onLocalCad} onRemoveCad={onRemoveCad} onAdjustCad={onAdjustCad} cadLoading={cadLoading} cadErrors={cadErrors} />}
+      </aside>
     </div>
   </div>;
 }
