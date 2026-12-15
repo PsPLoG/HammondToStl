@@ -25,7 +25,7 @@ export function boardKnobPlan(pattern, parts, settings, fits, diameter = pattern
       variant || kind);
     return setKnobDiameter(pot, diameter);
   });
-  const { height } = faceSize(settings.enclosure, 'top');
+  const { height } = faceSize(settings, 'top');
   const preferred = 17;
   const bottom = Math.max(...pots.map(p => p.v));
   const margin = settings.edgeClearance + Math.max(...pots.map(p => p.hole / 2));

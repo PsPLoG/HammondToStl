@@ -12,7 +12,7 @@ export default function BoardKnobPicker({ parts, boards, settings, cadAssets, on
   const groups = knobGroups.get(count);
   const group = groups[index];
   const plan = useMemo(() => {
-    const fits = makeHardwarePlacementCheck(parts, boards, getPreset(settings.enclosure), settings, cadAssets);
+    const fits = makeHardwarePlacementCheck(parts, boards, getPreset(settings), settings, cadAssets);
     return boardKnobPlan(group, parts, settings, fits, diameter || group.diameter, variant);
   }, [group, diameter, variant, parts, boards, settings, cadAssets]);
   const types = group.points.map(point => variant || point[3]);

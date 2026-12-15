@@ -67,7 +67,7 @@ export function applyKnobPreset(count, parts, settings, checkPosition = () => tr
       ? setHardwarePreset({ ...part, potAngle: undefined }, target)
       : part;
   });
-  const { width, height } = faceSize(settings.enclosure, 'top');
+  const { width, height } = faceSize(settings, 'top');
   const diameter = Math.max(...pots.map(clearanceDiameter));
   const minPitch = Math.ceil((diameter + settings.partGap) * 10) / 10;
   const minTop = settings.edgeClearance + diameter / 2;

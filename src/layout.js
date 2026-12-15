@@ -7,14 +7,14 @@ export const round1 = n => Math.round(n * 10) / 10;
 export const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 
 export function faceSize(enclosure, face) {
-  const { w, l, h, radius } = typeof enclosure === 'string' ? getPreset(enclosure) : enclosure;
+  const { w, l, h, radius } = typeof enclosure === 'string' || enclosure.enclosure ? getPreset(enclosure) : enclosure;
   if (face === 'top') return { width: w, height: l, radius };
   if (face === 'front' || face === 'back') return { width: w, height: h, radius: 2 };
   return { width: l, height: h, radius: 2 };
 }
 
 export function safePosition(part, settings) {
-  const dim = faceSize(settings.enclosure, part.face);
+  const dim = faceSize(settings, part.face);
   const r = clearanceDiameter(part) / 2;
   const maxU = Math.max(0, dim.width / 2 - settings.edgeClearance - r);
   const maxV = Math.max(0, dim.height / 2 - settings.edgeClearance - r);
@@ -22,7 +22,7 @@ export function safePosition(part, settings) {
 }
 
 export function moveWithSnap(part, rawU, rawV, parts, settings, disableSnap = false) {
-  const dim = faceSize(settings.enclosure, part.face);
+  const dim = faceSize(settings, part.face);
   const r = clearanceDiameter(part) / 2;
   const uMax = Math.max(0, dim.width / 2 - settings.edgeClearance - r);
   const vMax = Math.max(0, dim.height / 2 - settings.edgeClearance - r);
@@ -45,7 +45,7 @@ export function moveWithSnap(part, rawU, rawV, parts, settings, disableSnap = fa
 }
 
 export function issueForPart(part, parts, settings) {
-  const d = faceSize(settings.enclosure, part.face);
+  const d = faceSize(settings, part.face);
   const r = clearanceDiameter(part) / 2;
   const edge = settings.edgeClearance;
   if (part.keepout < part.hole) return '부품 간섭 지름이 홀 지름보다 작습니다.';
@@ -64,7 +64,7 @@ export function issueForPart(part, parts, settings) {
       return `라운드 모서리와 ${mm(edge)} 이상 떨어뜨려 주세요.`;
     }
     if (settings.mountingPanel === 'lid') {
-      const preset = getPreset(settings.enclosure);
+      const preset = getPreset(settings);
       const z = -part.v;
       const { centers, radius } = getFastenerLayout(preset, settings);
       const holeClearance = part.hole / 2 + 0.4;
@@ -79,7 +79,7 @@ export function issueForPart(part, parts, settings) {
   }
   const body = panelBody(part);
   if (body) {
-    const preset = getPreset(settings.enclosure);
+    const preset = getPreset(settings);
     const corners = [[body.left, body.top], [body.right, body.top],
       [body.right, body.bottom], [body.left, body.bottom]];
     if (corners.some(([u, v]) => outlineClearance(preset, u, v) < settings.wall + 2 - 0.01)) {
@@ -147,7 +147,7 @@ export function overlappingHoles(parts) {
 }
 
 export function edgeDistances(part, settings) {
-  const d = faceSize(settings.enclosure, part.face);
+  const d = faceSize(settings, part.face);
   const r = clearanceDiameter(part) / 2;
   return {
     left: round1(d.width / 2 + part.u - r),
@@ -171,7 +171,7 @@ export function nearestNeighbor(part, parts) {
 export function distribute(parts, face, axis, settings, checkPosition = () => true) {
   const target = parts.filter(p => p.face === face).sort((a, b) => a[axis] - b[axis]);
   if (target.length < 2) return { parts, error: '해당 면에 부품이 2개 이상 있어야 합니다.' };
-  const d = faceSize(settings.enclosure, face);
+  const d = faceSize(settings, face);
   const size = axis === 'u' ? d.width : d.height;
   const footprints = target.map(p => {
     const radius = clearanceDiameter(p) / 2;
@@ -204,7 +204,7 @@ export function distribute(parts, face, axis, settings, checkPosition = () => tr
 }
 
 export function findOpenSpot(newPart, parts, settings) {
-  const d = faceSize(settings.enclosure, newPart.face);
+  const d = faceSize(settings, newPart.face);
   const origin = safePosition(newPart, settings);
   const fits = p => !issueForPart(p, parts, settings);
   if (fits(origin)) return origin;
@@ -242,7 +242,7 @@ export function partWorld(part, preset, wall, offset = 0) {
 
 export function assemblyIssues(settings) {
   const errors = [];
-  const fit = interiorCompliance(getPreset(settings.enclosure), settings);
+  const fit = interiorCompliance(getPreset(settings), settings);
   if (fit.measured && !fit.passes) {
     errors.push({ id: 'inside-size', error: `하몬드 기준 평면 내경(${mm(fit.targetWidth)} × ${mm(fit.targetLength)})이 부족합니다. 벽 두께를 줄여 주세요.` });
   }

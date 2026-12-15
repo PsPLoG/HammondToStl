@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { strFromU8, unzipSync } from 'fflate';
 import { artworkContours, artworkImportOptions, sanitizeArtwork } from '../src/artwork.js';
 import { traceImageOutline } from '../src/artworkOutline.js';
-import { traceColorArtwork } from '../src/artworkPalette.js';
+import { restoreInterior, traceColorArtwork } from '../src/artworkPalette.js';
 import { buildArtwork, buildLid, buildShell, create3MFArchive } from '../src/geometry.js';
 import { DEFAULT_SETTINGS, ENCLOSURES } from '../src/presets.js';
 
@@ -387,4 +387,93 @@ test('knob captions work alone and reserve their area over the image', async () 
   assert.ok(alone.layers[0].path);
   const combined = await buildArtwork(preset, [], { rows: ['1'], width: 10, u: 0, v: 0, relief: 1, captions }, options);
   assert.ok(Math.abs(meshVolume(combined.layers[1].mesh) - 96) < 0.01);
+});
+
+for (const mountingPanel of ['top', 'lid']) {
+  test('oversized artwork keeps its placement and clips to the panel on ' + mountingPanel, async () => {
+    const settings = { ...DEFAULT_SETTINGS, mountingPanel };
+    const width = preset.l * 3;
+    const artwork = sanitizeArtwork({ rows: ['1'], width, u: width / 2 - 5, v: 10, flush: true }, preset);
+    assert.deepEqual([artwork.width, artwork.u, artwork.v], [width, width / 2 - 5, 10]);
+    for (const preview of [true, false]) {
+      const { layers, panelMesh } = await buildArtwork(preset, [], artwork, { settings, preview });
+      const { geometry } = layers[0].mesh;
+      geometry.computeBoundingBox();
+      const { min, max } = geometry.boundingBox;
+      assert.ok(Math.abs(min.x + 5) < 1e-4);
+      assert.ok(Math.abs(max.x - preset.w / 2) < 1e-4);
+      assert.ok(Math.abs(min.z + preset.l / 2) < 1e-4);
+      assert.ok(Math.abs(max.z - preset.l / 2) < 1e-4);
+      assert.ok(meshVolume(panelMesh) > 0);
+      geometry.dispose();
+      panelMesh.geometry.dispose();
+    }
+    const outside = sanitizeArtwork({ ...artwork, u: 2000 }, preset);
+    assert.equal(outside.u, 2000);
+    assert.equal((await buildArtwork(preset, [], outside, { settings })).clipped, true);
+  });
+}
+
+test('opaque white inside a colored outline survives while exterior white is removed', () => {
+  const data = new Uint8ClampedArray(7 * 7 * 4).fill(255);
+  for (let y = 1; y <= 5; y++) {
+    for (let x = 1; x <= 5; x++) {
+      if (x === 1 || x === 5 || y === 1 || y === 5) data.set([24,80,180,255], 4 * (7 * y + x));
+    }
+  }
+  for (const method of ['dominant','medianCut','kMeans']) {
+    const traced = traceColorArtwork({ data, width: 7, height: 7 }, method);
+    assert.equal(traced.maskWidth, 5);
+    assert.ok(traced.colors.includes('#ffffff'));
+    assert.equal(restoreInterior(traced, 0), null);
+  }
+  data.set([255,255,255,255], 4 * 10);
+  assert.deepEqual(traceColorArtwork({ data, width: 7, height: 7 }).colors, ['#1850b4']);
+});
+
+test('interior repair is reversible and keeps exterior transparency and drill holes', async () => {
+  const data = new Uint8ClampedArray(5 * 5 * 4);
+  for (let i = 0; i < 25; i++) {
+    if (i !== 0 && i !== 12) data.set([30,80,180,255], 4 * i);
+  }
+  const raw = traceColorArtwork({ data, width: 5, height: 5 });
+  const artwork = sanitizeArtwork({ ...raw, fillIndex: 0, width: 10, relief: 1 }, preset);
+  const original = JSON.stringify(artwork);
+  const restored = restoreInterior(artwork, artwork.fillIndex);
+  assert.equal(restored.pixels, 1);
+  assert.equal(JSON.stringify(artwork), original);
+  const filled = { ...artwork, layers: restored.layers };
+  const visible = await buildArtwork(preset, [], filled);
+  assert.equal(visible.layers[0].volume, 96);
+  const drilled = await buildArtwork(preset, [{face:'top', u:0, v:0, hole:2}], filled);
+  assert.ok(Math.abs(drilled.layers[0].volume - (96 - Math.PI * 1.4 ** 2)) < 0.03);
+  visible.layers[0].mesh.geometry.dispose();
+  drilled.layers[0].mesh.geometry.dispose();
+});
+
+test('two artwork panels keep separate drill masks and 3MF assemblies', async () => {
+  for (const mountingPanel of ['top','lid']) {
+    const settings = { ...DEFAULT_SETTINGS, mountingPanel };
+    const parts = [{ face:'top', u:0, v:0, hole:8 }];
+    const artwork = sanitizeArtwork({ rows:['1'], width:20, u:0, v:0, relief:0.8, color:'#6633ee' });
+    const shell = await buildShell(preset, settings, parts);
+    const lid = await buildLid(preset, settings, parts);
+    const layers = [];
+    const material = new THREE.MeshBasicMaterial({ side:THREE.DoubleSide });
+    try {
+      for (const panel of ['top','lid']) {
+        const { mesh } = await buildArtwork(preset, parts, artwork, { settings, imagePanel:panel });
+        layers.push({ mesh, panel, color:artwork.color });
+        const cast = new THREE.Raycaster(new THREE.Vector3(0,100,0),new THREE.Vector3(0,-1,0));
+        assert.equal(cast.intersectObject(new THREE.Mesh(mesh.geometry,material)).length === 0, panel === mountingPanel);
+      }
+      const xml = strFromU8(unzipSync(create3MFArchive(shell,lid,layers))['3D/3dmodel.model']);
+      assert.ok(xml.includes('<component objectid="2"/><component objectid="4"/>'));
+      assert.ok(xml.includes('<component objectid="3"/><component objectid="5"/>'));
+      assert.ok(xml.includes('<build><item objectid="6"/><item objectid="7"/></build>'));
+    } finally {
+      material.dispose();
+      [shell,lid,...layers.map(layer => layer.mesh)].forEach(mesh => mesh.geometry.dispose());
+    }
+  }
 });

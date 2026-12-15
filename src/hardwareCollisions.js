@@ -1,3 +1,4 @@
+import { pcbSpan } from './pcb.js';
 import * as THREE from 'three';
 import { CAD_CATALOG, makeMountedCadPart } from './externalCad.js';
 import { COMPONENTS } from './presets.js';
@@ -5,9 +6,10 @@ import { partMount, partWorld } from './layout.js';
 import { makePartReference } from './partModels.js';
 
 function pcbBounds(board) {
+  const { low, high } = pcbSpan(board);
   return new THREE.Box3().setFromCenterAndSize(
-    new THREE.Vector3(board.x, board.bottomY + board.thickness / 2, board.z),
-    new THREE.Vector3(board.width, board.thickness, board.length),
+    new THREE.Vector3(board.x, (low + high) / 2, board.z),
+    new THREE.Vector3(board.width, high - low, board.length),
   );
 }
 

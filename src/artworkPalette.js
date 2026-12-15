@@ -153,8 +153,87 @@ function traceLayer(labels, width, height, label, left, top, countVertices) {
   return { outline };
 }
 
-export function traceColorArtwork({ data, width, height }, method) {
+// Only near-white pixels reachable from the outside are background.
+// A four-way flood does not leak through diagonal outline contacts.
+function exteriorMask(blank, width, height) {
+  const outside = new Uint8Array(blank.length);
+  const queue = new Uint32Array(blank.length);
+  let head = 0, tail = 0;
+  const visit = i => {
+    if (blank[i] && !outside[i]) {
+      outside[i] = 1;
+      queue[tail++] = i;
+    }
+  };
+  for (let x = 0; x < width; x++) {
+    visit(x);
+    visit(blank.length - width + x);
+  }
+  for (let i = 0; i < blank.length; i += width) {
+    visit(i);
+    visit(i + width - 1);
+  }
+  while (head < tail) {
+    const i = queue[head++];
+    if (i % width) visit(i - 1);
+    if (i % width < width - 1) visit(i + 1);
+    if (i >= width) visit(i - width);
+    if (i + width < width * height) visit(i + width);
+  }
+  return outside;
+}
+
+// Older projects store pixel-edge contours, not the original RGBA image.
+// Rebuild the occupied cells with an even-odd scan, retaining the source
+// contours so the user can undo a fill of deliberately transparent details.
+export function restoreInterior({ layers, maskWidth: width, maskHeight: height }, target) {
+  if (!layers?.[target] || width > 768 || height > 768) return null;
+  const blank = new Uint8Array(width * height).fill(1);
+  const paint = new Uint8Array(blank.length);
+  for (const [id, layer] of layers.entries()) {
+    const edges = new Uint8Array((width + 1) * height);
+    for (const loop of layer.outline) {
+      for (let j = 0; j < loop.length; j += 2) {
+        const x = loop[j], y = loop[j + 1];
+        const x2 = loop[(j + 2) % loop.length], y2 = loop[(j + 3) % loop.length];
+        if (x !== x2 && y !== y2) return null;
+        for (let row = Math.min(y, y2); row < Math.max(y, y2); row++) edges[row * (width + 1) + x] ^= 1;
+      }
+    }
+    for (let y = 0; y < height; y++) {
+      let inside = 0;
+      for (let x = 0; x < width; x++) {
+        inside ^= edges[y * (width + 1) + x];
+        if (!inside) continue;
+        blank[y * width + x] = 0;
+        if (id === target) paint[y * width + x] = 1;
+      }
+    }
+  }
+  const outside = exteriorMask(blank, width, height);
+  let pixels = 0;
+  for (let i = 0; i < blank.length; i++) {
+    if (blank[i] && !outside[i]) {
+      paint[i] = 1;
+      pixels++;
+    }
+  }
+  if (!pixels) return null;
+  const filled = traceLayer(paint, width, height, 1, 0, 0, () => {});
+  return { pixels, layers: layers.map((layer, i) => i === target ? filled : layer) };
+}
+
+export function traceColorArtwork({ data, width, height }, method, keepWhite = false, smoothing = 0) {
   const useAlpha = data.some((value, index) => index % 4 === 3 && value < 128);
+  let background;
+  if (!keepWhite && !useAlpha) {
+    const white = new Uint8Array(width * height);
+    for (let i = 0; i < white.length; i++) {
+      const offset = 4 * i;
+      white[i] = Math.min(data[offset], data[offset + 1], data[offset + 2]) >= 240;
+    }
+    background = exteriorMask(white, width, height);
+  }
   const labels = new Int16Array(width * height).fill(-1);
   const binIds = new Int16Array(32768).fill(-1);
   const bins = [];
@@ -164,7 +243,7 @@ export function traceColorArtwork({ data, width, height }, method) {
       const pixel = y * width + x;
       const offset = pixel * 4;
       const r = data[offset], g = data[offset + 1], b = data[offset + 2], a = data[offset + 3];
-      if (a < 128 || (!useAlpha && Math.min(r, g, b) >= 240)) continue;
+      if (a < 128 || background?.[pixel]) continue;
       const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
       if (binIds[key] === -1) {
         binIds[key] = bins.length;
@@ -195,10 +274,32 @@ export function traceColorArtwork({ data, width, height }, method) {
   const countVertices = () => {
     if (++vertices > MAX_ARTWORK_VERTICES) throw new Error(ARTWORK_COMPLEXITY_ERROR);
   };
+  const layers = palette.flatMap((_, label) => used.has(label) ?
+    [traceLayer(labels, width, height, label, left, top, countVertices)] : []);
+  // Move only exposed corners on a 1/16-pixel grid. At a junction between
+  // filaments the vertices must stay identical to avoid gaps or overlaps.
+  const scale = smoothing ? 16 : 1;
+  if (smoothing) {
+    const amount = Math.min(6, smoothing + 1);
+    const at = (x,y) => x < 0 || y < 0 || x >= width || y >= height ? -1 : labels[y*width+x];
+    for (const layer of layers) for (const loop of layer.outline) {
+      for (let i = 0; i < loop.length; i += 2) {
+        const x = loop[i] + left, y = loop[i+1] + top;
+        loop[i] *= scale;
+        loop[i+1] *= scale;
+        const cells = [at(x-1,y-1),at(x,y-1),at(x-1,y),at(x,y)];
+        const occupied = cells.filter(c => c >= 0);
+        if (![1,3].includes(occupied.length) || !occupied.every(c => c === occupied[0])) continue;
+        const corner = occupied.length === 1 ? cells.indexOf(occupied[0]) : cells.indexOf(-1);
+        loop[i] += corner % 2 ? amount : -amount;
+        loop[i+1] += corner >= 2 ? amount : -amount;
+      }
+    }
+  }
   return {
-    maskWidth: right - left,
-    maskHeight: bottom - top,
-    layers: palette.flatMap((_, label) => used.has(label) ? [traceLayer(labels, width, height, label, left, top, countVertices)] : []),
+    maskWidth: (right - left) * scale,
+    maskHeight: (bottom - top) * scale,
+    layers,
     colors: palette.filter((_, label) => used.has(label))
       .map(color => '#' + color.map(channel => channel.toString(16).padStart(2, '0')).join('')),
   };

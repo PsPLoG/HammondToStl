@@ -10,7 +10,7 @@ function serialize(geometry, transfers) {
   return { position, normal, index };
 }
 
-self.onmessage = async ({ data: { id, kind, preset, settings, parts, artwork } }) => {
+self.onmessage = async ({ data: { id, kind, preset, settings, parts, artwork, imagePanel } }) => {
   const geometries = [];
   const transfers = [];
   try {
@@ -22,7 +22,7 @@ self.onmessage = async ({ data: { id, kind, preset, settings, parts, artwork } }
       geometries.push(lid);
       result = { shell: serialize(shell, transfers), lid: serialize(lid, transfers) };
     } else {
-      const { mesh: legacyMesh, panelMesh, layers, ...graphic } = await buildArtwork(preset, parts, artwork, { preview: true, settings });
+      const { mesh: legacyMesh, panelMesh, layers, ...graphic } = await buildArtwork(preset, parts, artwork, { preview: true, settings, imagePanel });
       geometries.push(...layers.map(({ mesh }) => mesh.geometry));
       const previews = layers.map(({ mesh, ...layer }) => {
         const smooth = toCreasedNormals(mesh.geometry, Math.PI / 3);

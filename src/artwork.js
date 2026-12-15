@@ -1,3 +1,4 @@
+import { colorOrder } from './colorStack.js';
 import { ARTWORK_SAMPLE_SIZE, MAX_ARTWORK_VERTICES, traceImageOutline, validImageOutline } from './artworkOutline.js';
 import { ARTWORK_PALETTE_METHODS, traceColorArtwork } from './artworkPalette.js';
 
@@ -9,6 +10,7 @@ export const DEFAULT_ARTWORK_IMPORT = { colorLimit: 4, resolution: 384, paletteM
 
 export function artworkImportOptions(artwork) {
   return {
+    keepWhite: artwork?.keepWhite === true,
     colorLimit: artwork && !artwork.layers ? 1 : DEFAULT_ARTWORK_IMPORT.colorLimit,
     resolution: artwork?.resolution ?? DEFAULT_ARTWORK_IMPORT.resolution,
     paletteMethod: artwork?.paletteMethod ?? DEFAULT_ARTWORK_IMPORT.paletteMethod,
@@ -27,23 +29,17 @@ export function artworkHeight(artwork) {
   return artwork.width * artworkAspect(artwork);
 }
 
-export function artworkMaxWidth(artwork, preset) {
-  return Math.min(preset.w - 2, (preset.l - 2) / artworkAspect(artwork));
-}
-
-export function fitArtwork(artwork, preset) {
-  const width = Math.min(artworkMaxWidth(artwork, preset), Math.max(1, artwork.width));
-  const limitX = Math.max(0, (preset.w - width) / 2 - 1);
-  const limitZ = Math.max(0, (preset.l - width * artworkAspect(artwork)) / 2 - 1);
+// Keep placement independent of the enclosure. The panel cuts the visible area.
+export function fitArtwork(artwork) {
   return {
     ...artwork,
-    width,
-    u: Math.max(-limitX, Math.min(limitX, artwork.u)),
-    v: Math.max(-limitZ, Math.min(limitZ, artwork.v)),
+    width: Number.isFinite(artwork.width) ? Math.max(0.1, artwork.width) : 30,
+    u: Number.isFinite(artwork.u) ? artwork.u : 0,
+    v: Number.isFinite(artwork.v) ? artwork.v : 0,
   };
 }
 
-export function sanitizeArtwork(raw, preset) {
+export function sanitizeArtwork(raw) {
   if (!raw) return null;
   let image;
   if (raw.layers !== undefined) {
@@ -71,6 +67,12 @@ export function sanitizeArtwork(raw, preset) {
     v: Number(raw.v) || 0,
     relief: Math.min(2, Math.max(0.2, Number(raw.relief) || 0.6)),
     flush: raw.flush === true,
+    ...(image.layers && {
+      stacked: image.layers.length > 1 && !raw.flush && raw.stacked === true,
+      keepWhite: raw.keepWhite === true,
+      ...(Number.isInteger(raw.fillIndex) && image.layers[raw.fillIndex] && { fillIndex: raw.fillIndex }),
+      order: colorOrder({ colors: image.colors, order: raw.order }),
+    }),
     ...(image.layers && Array.isArray(raw.depths) && { depths: image.layers.map((_, i) =>
       Math.min(2, Math.max(0.2, Number(raw.depths[i]) || Number(raw.relief) || 0.6))) }),
     color: artworkColor(raw.color),
@@ -78,10 +80,10 @@ export function sanitizeArtwork(raw, preset) {
     ...(ARTWORK_PALETTE_METHODS.includes(raw.paletteMethod) && { paletteMethod: raw.paletteMethod }),
     nozzle: ARTWORK_NOZZLES.includes(Number(raw.nozzle)) ? Number(raw.nozzle) : DEFAULT_ARTWORK_NOZZLE,
     thinMode: ['warn', 'hide', 'thicken'].includes(raw.thinMode) ? raw.thinMode : raw.hideThin === true ? 'hide' : 'warn',
-  }, preset);
+  });
 }
 
-export async function readArtwork(file, preset, { colorLimit, resolution, paletteMethod } = DEFAULT_ARTWORK_IMPORT) {
+export async function readArtwork(file, preset, { colorLimit, resolution, paletteMethod, keepWhite, smoothing } = DEFAULT_ARTWORK_IMPORT) {
   if (!/\.(png|jpe?g|webp|svg)$/i.test(file.name) || file.size > 10 * 1024 * 1024) {
     throw new Error('10 MB 이하의 PNG, JPG, WebP 또는 SVG를 선택하세요.');
   }
@@ -110,8 +112,8 @@ export async function readArtwork(file, preset, { colorLimit, resolution, palett
     context.imageSmoothingQuality = 'high';
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
-    const traced = colorLimit === 1 ? traceImageOutline(pixels) : traceColorArtwork(pixels, paletteMethod);
-    const artwork = traced && sanitizeArtwork({ ...traced, width, resolution, paletteMethod }, preset);
+    const traced = colorLimit === 1 ? traceImageOutline(pixels) : traceColorArtwork(pixels, paletteMethod, keepWhite, smoothing);
+    const artwork = traced && sanitizeArtwork({ ...traced, width, resolution, paletteMethod, keepWhite }, preset);
     if (!artwork) throw new Error('이미지에서 인쇄할 도형을 찾지 못했습니다.');
     return artwork;
   } finally {

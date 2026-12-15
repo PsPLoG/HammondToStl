@@ -92,8 +92,10 @@ export function getCornerWebs(preset, settings) {
 
   return mounting.centers.map(([x, z]) => {
     const sx = Math.sign(x), sz = Math.sign(z);
-    const startX = Math.abs(x) - mounting.radius * 0.78;
-    const startZ = Math.abs(z) - mounting.radius * 0.78;
+    // Large custom radii can put the whole boss inside the arc. Extend the
+    // web to the tangent points so it still meets both straight walls.
+    const startX = Math.min(Math.abs(x) - mounting.radius * 0.78, preset.code === 'custom' ? cx - 0.1 : Infinity);
+    const startZ = Math.min(Math.abs(z) - mounting.radius * 0.78, preset.code === 'custom' ? cz - 0.1 : Infinity);
     if (startX >= outerX || startZ >= outerZAtX(outerX)) {
       throw new Error('Corner fill cannot fit this enclosure');
     }

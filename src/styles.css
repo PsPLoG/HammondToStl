@@ -667,3 +667,58 @@ button { -webkit-tap-highlight-color: transparent; }
   .inspector .artwork-fields { grid-template-columns:repeat(3,minmax(0,1fr)); }
   .inspector .color-depth { grid-template-columns:minmax(0,1fr) 220px; }
 }
+.artwork-center { border:0; padding:3px 5px; border-radius:4px; background:#e2f2eb; color:#176e53; font-size:11px; font-weight:650; }
+
+.view-image,.band-title button,.image-viewer button,.view-options select {
+  border:1px solid #ccded8; border-radius:7px; background:white; color:#21624f;
+  font-weight:650; padding:7px; font-size:12px;
+}
+.view-image { display:flex; gap:6px; align-items:center; justify-content:center; margin-top:12px; width:100%; }
+.view-image:hover,.band-title button:hover:not(:disabled) { background:#e5f3eb; }
+.stack-help,.purge-box { grid-column:1/-1; background:#eaf4f0; margin-top:6px; padding:12px; border-radius:9px; color:#27594c; font-size:12px; }
+.band-title,.purge-box > div,.purge-box label,.image-viewer header,.view-options,.view-options label {
+  display:flex; gap:6px; align-items:center; justify-content:space-between; flex-wrap:wrap;
+}
+.band-title { grid-column:1/-1; font-size:12px; }
+.band-title strong { margin-right:auto; }
+.band-title button { padding:5px; font-size:11px; }
+.band-title button:disabled { opacity:.4; }
+.band-height { font-size:11px; color:#49615b; }
+.band-height b { display:block; margin-top:12px; font-size:13px; }
+.purge-box > div,.purge-box label { margin-top:8px; padding:5px 0; }
+.purge-box .current { border-bottom:2px solid #208567; color:#124534; }
+.purge-box input { width:68px; border:1px solid #c4d9d0; border-radius:5px; padding:5px; }
+.image-viewer { margin:auto; width:min(94vw,980px); padding:16px; border:none; border-radius:14px; color:#21453c; }
+.image-viewer::backdrop { background:#0b2126ab; }
+.image-viewer header { font-size:16px; }
+.image-viewer button { display:grid; place-items:center; }
+.view-options { margin:12px 0; font-size:12px; }
+.view-options input { accent-color:#217f63; }
+.image-stage { height:65dvh; overflow:auto; border-radius:7px; background:repeating-conic-gradient(#e1e8e7 0 25%,#f4f7f6 0 50%) 0 / 22px 22px; }
+.image-stage svg { display:block; }
+.repair-image { margin-top:12px; }
+
+.cutout { max-height:94dvh; overflow:auto; }
+.cutout .image-stage { height:clamp(210px,49dvh,580px); }
+.cut-space { display:grid; place-items:center; container-type:size; overflow:hidden; }
+.cut-space canvas { display:block; width:100%; height:100%; cursor:crosshair; touch-action:none; }
+.cut-space i { position:absolute; aspect-ratio:1; border:1px solid white; outline:1px solid #1e3838; border-radius:50%; transform:translate(-50%,-50%); pointer-events:none; }
+.cut-tools { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin:10px 0; font-size:12px; }
+.cut-tools select { font:inherit; border:1px solid #ccded8; color:#21624f; background:white; border-radius:6px; padding:6px; }
+.cut-tools label { display:flex; align-items:center; gap:5px; margin-left:auto; }
+.cutout input[type=range] { accent-color:#17745c; min-width:0; max-width:100%; }
+.cut-tools button[aria-pressed=true],.cut-tools:last-child button:last-child { background:#176d59; color:white; }
+.cut-tools button:disabled { opacity:.45; }
+.cut-settings { display:grid; grid-template-columns:repeat(auto-fit,minmax(138px,1fr)); gap:10px; margin:12px 0; font-size:11px; }
+.cut-settings output { float:right; font-weight:700; color:#176d59; }
+.cut-settings input { display:block; width:100%; margin:7px 0 0; }
+.cut-tools:last-child { margin-bottom:0; }
+.cut-tools:last-child span { flex:1; color:#a34d2a; }
+.cut-tools:last-child button:last-child { padding-inline:23px; }
+.custom-case { display:flex; align-items:center; justify-content:center; gap:7px; margin-top:9px; width:100%; border:1px solid #c8dad5; border-radius:8px; background:#fff; padding:10px; color:#315950; font-size:12px; font-weight:700; }
+.custom-case[aria-pressed=true] { border-color:#258772; background:#e7f6ed; color:#166650; }
+.net-face { overflow:hidden; cursor:pointer; }
+.net-face text { transform-box:fill-box; transform-origin:center; transform:var(--upright); }
+.drawing-panel .panel-top { flex-wrap:wrap; gap:4px; }
+.panel-images { margin-bottom:10px; }
+.panel-images button { flex:1; justify-content:center; }

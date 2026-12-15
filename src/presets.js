@@ -82,6 +82,25 @@ export const DEFAULT_SETTINGS = {
   xray: false,
 };
 
-export function getPreset(key) {
-  return ENCLOSURES[key] ?? ENCLOSURES['1590B'];
+// Minimum spans leave room for the corner bosses and the central lid tabs.
+export const CUSTOM_LIMITS = {
+  w: [36, 999], l: [36, 999], h: [15, 999], radius: [1, 12],
+};
+
+export function customDimensions(raw) {
+  return Object.fromEntries(Object.entries(CUSTOM_LIMITS).map(([key, [min, max]]) => {
+    const value = Number(raw?.[key]);
+    return [key, Number.isFinite(value) ? Math.round(Math.max(min, Math.min(max, value)) * 10) / 10
+      : ENCLOSURES['1590B'][key]];
+  }));
+}
+
+export function getPreset(input) {
+  const key = typeof input === 'string' ? input : input?.enclosure;
+  if (key === 'custom') {
+    const dimensions = customDimensions(input?.custom);
+    return { ...dimensions, code: 'custom', name: '사용자 지정',
+      assembledH: Math.round((dimensions.h + (input?.lidThickness ?? DEFAULT_SETTINGS.lidThickness)) * 10) / 10 };
+  }
+  return Object.hasOwn(ENCLOSURES, key) ? ENCLOSURES[key] : ENCLOSURES['1590B'];
 }

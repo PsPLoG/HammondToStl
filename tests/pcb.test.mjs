@@ -36,3 +36,13 @@ test('invalid imported PCB values are clamped to printable ranges', () => {
   const p=sanitizePCB({id:'bad',name:'Test',width:999,length:-2,thickness:-1,bottomY:999,x:Infinity},preset,settings);
   assert.ok(Number.isFinite(p.x) && p.width < preset.w && p.length >= 8 && p.thickness >= .8 && p.bottomY <= preset.h);
 });
+
+test('PCB component and solder envelopes survive import and affect stacking', () => {
+  const a = makePCB(preset, settings);
+  const b = { ...a, id: 'second', bottomY: 10 };
+  const populated = sanitizePCB({ ...a, kind: 'pedal', componentHeight: 11, solderHeight: 1.5 }, preset, settings);
+  assert.equal(populated.kind, 'pedal');
+  assert.equal(checkPCBLayout([populated,b],preset,settings,mounting).length,1);
+  assert.equal(checkPCBLayout([a,{...b,solderHeight:4}],preset,settings,mounting).length,1);
+  assert.equal(checkPCBLayout([{...populated,bottomY:2}],preset,settings,mounting).length,1);
+});
