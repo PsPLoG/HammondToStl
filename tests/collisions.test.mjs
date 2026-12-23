@@ -89,3 +89,10 @@ test('zero edge clearance allows low jacks but retains lid and tab collision che
   assert.match(check([{ ...low, u: 0 }], [], options)[0].error, /탭/);
   assert.match(check([{ ...low, v: v + 0.1 }], [], options)[0].error, /반대편 판/);
 });
+
+test('a positive clearance below the configured margin is distinguished from 3D overlap', () => {
+  const jack = { ...DEFAULT_PARTS.find(p => p.jackRole === 'in'), face:'front', u:14, v:5.7 };
+  assert.deepEqual(check([jack]), []);
+  assert.match(issueForPart(jack, [jack], settings), /벽 여유 부족 · 현재 0.01 mm .*3.0 mm/);
+  assert.equal(issueForPart(jack, [jack], { ...settings, edgeClearance:0 }), null);
+});

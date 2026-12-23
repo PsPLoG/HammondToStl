@@ -51,8 +51,10 @@ export function issueForPart(part, parts, settings) {
   if (part.keepout < part.hole) return '부품 간섭 지름이 홀 지름보다 작습니다.';
   if (part.hole <= 0) return '실측한 관통 홀 지름을 입력해 주세요.';
   if (part.keepout <= 0) return '지름은 0보다 커야 합니다.';
-  if (d.width / 2 - Math.abs(part.u) - r < edge - 0.01 || d.height / 2 - Math.abs(part.v) - r < edge - 0.01) {
-    return `벽과 ${mm(edge)} 이상 떨어뜨려 주세요.`;
+  const gap = Math.min(d.width / 2 - Math.abs(part.u), d.height / 2 - Math.abs(part.v)) - r;
+  if (gap < edge - 0.01) {
+    return gap < -0.01 ? `부품 간섭 영역이 면 경계를 ${(-gap).toFixed(2)} mm 벗어납니다.` :
+      `벽 여유 부족 · 현재 ${Math.max(0, gap).toFixed(2)} mm / 설정 ${mm(edge)}`;
   }
   const preset = getPreset(settings);
   const mounting = getFastenerLayout(preset, settings);
@@ -82,7 +84,7 @@ export function issueForPart(part, parts, settings) {
     const qy = Math.abs(part.v) - (d.height / 2 - d.radius);
     const signedDistance = Math.hypot(Math.max(0, qx), Math.max(0, qy)) + Math.min(Math.max(qx, qy), 0) - d.radius;
     if (-signedDistance < r + edge - 0.01) {
-      return `라운드 모서리와 ${mm(edge)} 이상 떨어뜨려 주세요.`;
+      return `라운드 모서리 여유 부족 · 현재 ${(-signedDistance - r).toFixed(2)} mm / 설정 ${mm(edge)}`;
     }
     if (settings.mountingPanel === 'lid') {
       const z = -part.v;

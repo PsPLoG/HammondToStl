@@ -1094,7 +1094,7 @@ function Inspector({ onPair, checkStatus, selected, parts, settings, onUpdate, o
         <div className="inspector-ok"><CircleCheck size={15} /><span>현재 부품의 기본 간격 조건 통과</span></div>}
       <div className="inspect-actions"><button onClick={() => onDuplicate(selected.id)}><Copy size={15} /> 복제</button><button className="delete" onClick={() => onDelete(selected.id)}><Trash2 size={15} /> 삭제</button></div>
     </div>}
-    <div className="inspector-bottom"><div className="inspector-bottom-top"><span>LAYOUT CHECK</span><strong>{issueCount === 0 ? checkStatus : `${issueCount} ISSUES`}</strong></div><p>{issueCount ? '충돌 또는 벽 간격 부족이 있습니다. 수정하면 STL을 내보낼 수 있습니다.' : '설계된 부품 간 기본 간격이 확인되었습니다.'}</p></div>
+    <div className="inspector-bottom"><div className="inspector-bottom-top"><span>LAYOUT CHECK</span><strong>{issueCount === 0 ? checkStatus : `${issueCount} ISSUES`}</strong></div><p>{issueCount ? '배치 경고가 있어도 STL·3MF를 내보낼 수 있습니다. 출력 전에 간격을 확인하세요.' : '설계된 부품 간 기본 간격이 확인되었습니다.'}</p></div>
   </>;
 }
 
@@ -1246,6 +1246,7 @@ export default function App() {
   };
   const moveGroup = (base, ids, dx, dy) => setParts(syncMovedJacks(moveSelection(base, ids, settings, dx, dy), ids));
   const [notification, setNotification] = useState(null);
+  const [showIssues, setShowIssues] = useState(false);
   const [busy, setBusy] = useState(false);
   const fileRef = useRef(null);
   const preset = useMemo(() => getPreset(settings), [settings.enclosure, settings.custom, settings.lidThickness]);
@@ -1638,9 +1639,6 @@ export default function App() {
     notify('기본 설계를 복원했습니다.');
   };
   const exportAll = () => {
-    if (issues.length) {
-      notify(`간섭/벽 간격 오류 ${issues.length}개를 먼저 수정해 주세요.`, 'error'); return;
-    }
     setBusy(true);
     notify('STL 파일을 생성하고 있습니다.');
     // Allow the pending/loading state to paint before the expensive CSG work.
@@ -1659,7 +1657,6 @@ export default function App() {
     }, 50);
   };
   const exportBambu = () => {
-    if (issues.length) { notify('간섭 오류를 먼저 해결해 주세요.', 'error'); return; }
     setBusy(true);
     window.setTimeout(async () => {
       let shell = null, lid = null, relief = [];
@@ -1748,8 +1745,8 @@ export default function App() {
         <button className="top-btn subtle" onClick={reset} title="초기화"><RotateCcw size={16} /> <span>초기화</span></button>
         <button className="top-btn subtle" onClick={() => fileRef.current?.click()} title="프로젝트 불러오기"><Upload size={16} /> <span>불러오기</span></button>
         <button className="top-btn subtle" onClick={saveJson} title="프로젝트 저장"><Save size={16} /> <span>설계 저장</span></button>
-        <button aria-label="3MF 다운로드" className="top-btn export-color" disabled={busy || cadPending || artworkLoading || issues.length > 0} onClick={exportBambu} title="이미지와 글자 포함 · 3MF 다운로드"><FileDown size={16}/> 3MF</button>
-        <button aria-label="STL 다운로드" className="top-btn export-shell" disabled={busy || cadPending || issues.length > 0} onClick={exportAll} title={issues.length ? '간섭 오류 해결 후 사용 가능' : '케이스만 · STL ZIP 다운로드'}>
+        <button aria-label="3MF 다운로드" className="top-btn export-color" disabled={busy || cadPending || artworkLoading} onClick={exportBambu} title="이미지와 글자 포함 · 3MF 다운로드"><FileDown size={16}/> 3MF</button>
+        <button aria-label="STL 다운로드" className="top-btn export-shell" disabled={busy || cadPending} onClick={exportAll} title="케이스만 · STL ZIP 다운로드">
           <Download size={17} /> {busy ? '생성 중...' : 'STL'}
         </button>
       </div>
@@ -1771,12 +1768,30 @@ export default function App() {
         <div className="design-summary">
           <span>부품 <b>{parts.length}</b> · PCB <b>{boards.length}</b></span>
           <div role="status" className={issues.length || unchecked.length || cadPending ? 'check-warn' : 'check-ok'}>
-            {issues.length ? <><AlertTriangle size={15} />간섭 {issues.length}건 · {issues[0].error}</> :
+            {issues.length ? <button className="issue-toggle" aria-expanded={showIssues} aria-controls="layout-warnings"
+              onClick={() => setShowIssues(open => !open)}>
+              <AlertTriangle size={15}/>배치 경고 {issues.length}건 · {issues[0].error}
+              <ChevronDown size={15}/>
+            </button> :
               cadPending ? 'CAD 로딩 중 · 간섭 검사 대기' :
               unchecked.length ? <span title={unchecked.map(p => COMPONENTS[p.type].label).join(', ')}>내부 3D 미검사 {unchecked.length}개 · 깊이 입력 또는 CAD 연결 필요</span> :
               <><CircleCheck size={15} />배치 검증 통과</>}
           </div>
         </div>
+        {issues.length > 0 && <section id="layout-warnings" className="layout-warnings" hidden={!showIssues}>
+          <NumberField label="벽 여유" value={settings.edgeClearance} min={0} max={10}
+            onCommit={edgeClearance => setSettings(s => ({ ...s, edgeClearance }))}/>
+          <p>벽 여유는 부품 간섭 영역의 끝부터 면 경계까지의 거리입니다. 0 mm로 설정해도 3D 충돌 검사는 유지됩니다. 경고가 있어도 현재 배치 그대로 내보낼 수 있습니다.</p>
+          {issues.map(({ id, error }, index) => {
+            const part = parts.find(p => p.id === id);
+            const board = boards.find(b => b.id === id);
+            const target = part ? `${faceLabel(part.face, settings)} · ${componentCode(part)} (${part.u}, ${part.v})` : board?.name;
+            return target ? <button key={index} onClick={() => {
+              if (part) { selectPart(id); onFace(part.face, true); }
+              else selectBoard(id);
+            }}><b>{target}</b> {error}</button> : <p key={index}>{error}</p>;
+          })}
+        </section>}
         <div className="design-panels">
           <section id="drawing" className="drawing-panel">
             <div className="panel-top">

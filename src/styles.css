@@ -752,3 +752,10 @@ button { -webkit-tap-highlight-color: transparent; }
 .net-height output { min-width:54px; text-align:right; font-variant-numeric:tabular-nums; }
 .jack-mirror { display:flex; gap:7px; align-items:center; font-size:12px; font-weight:700; color:#17664f; cursor:pointer; }
 .jack-mirror input { accent-color:#17664f; width:16px; height:16px; }
+.issue-toggle { display:flex; align-items:center; gap:5px; padding:4px; border:0; background:transparent; color:inherit; font:inherit; text-align:left; }
+.issue-toggle[aria-expanded=true] svg:last-child { transform:rotate(180deg); }
+.layout-warnings { max-height:245px; overflow:auto; background:#fff; border:1px solid #e4d5c9; border-radius:9px; margin-bottom:8px; padding:10px; color:#526661; font-size:12px; }
+.layout-warnings .number-field { max-width:170px; }
+.layout-warnings button { display:block; width:100%; text-align:left; background:transparent; border:0; border-top:1px solid #eee; padding:8px; color:#944320; font-size:12px; }
+.layout-warnings button:hover { background:#fff6ec; }
+.layout-warnings b { margin-right:8px; color:#225e51; }

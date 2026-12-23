@@ -109,7 +109,10 @@ export function checkPCBLayout(boards, presetOrKey, settings, mounting) {
     }
     const { low, high } = pcbSpan(board);
     if (low < bottomLimit - 1e-3 || high > topLimit + 1e-3) {
-      errors.push({ id: board.id, error: label + ': 하판 탭과 상판 안쪽 사이 높이 여유가 부족합니다.' });
+      const gaps = [];
+      if (low < bottomLimit - 1e-3) gaps.push(`하판 기준 ${low.toFixed(2)} mm (최소 1.7 mm)`);
+      if (high > topLimit + 1e-3) gaps.push(`상판까지 ${(preset.h - settings.wall - high).toFixed(2)} mm (최소 0.6 mm)`);
+      errors.push({ id: board.id, error: label + ': 높이 여유 부족 · ' + gaps.join(', ') });
     }
     let tooClose = false;
     for (const dx of [-board.width/2, board.width/2]) {
@@ -136,11 +139,11 @@ export function checkPCBLayout(boards, presetOrKey, settings, mounting) {
     const a = boards[i];
     for (let j = i + 1; j < boards.length; j++) {
       const b = boards[j];
-      const intersects = volumes[i].some(p => volumes[j].some(q =>
-        Math.abs(p.x - q.x) < (p.width + q.width)/2 + PCB_GAP &&
-        Math.abs(p.z - q.z) < (p.length + q.length)/2 + PCB_GAP &&
-        p.low < q.high + PCB_GAP && q.low < p.high + PCB_GAP));
-      if (intersects) errors.push({ id: b.id, relatedId: a.id, error: `${a.name || 'PCB'} ↔ ${b.name || 'PCB'}: 기판이 겹칩니다. 최소 ${PCB_GAP} mm 간격이 필요합니다.` });
+      const within = gap => volumes[i].some(p => volumes[j].some(q =>
+        Math.abs(p.x - q.x) < (p.width + q.width)/2 + gap &&
+        Math.abs(p.z - q.z) < (p.length + q.length)/2 + gap &&
+        p.low < q.high + gap && q.low < p.high + gap));
+      if (within(PCB_GAP)) errors.push({ id: b.id, relatedId: a.id, error: `${a.name || 'PCB'} ↔ ${b.name || 'PCB'}: ${within(0) ? '기판이 겹칩니다.' : '기판 간격 부족.'} 최소 ${PCB_GAP} mm 간격이 필요합니다.` });
     }
   }
   return errors;
