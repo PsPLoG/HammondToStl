@@ -1,3 +1,4 @@
+import { useDesignHistory } from './useDesignHistory.js';
 import { netMatrix, netDelta, flipWallPart } from './faceNet.js';
 import PCBModel from './PCBModel.jsx';
 import CutoutEditor from './CutoutEditor.jsx';
@@ -12,7 +13,7 @@ import * as THREE from 'three';
 import {
   Box, BoxSelect, Check, ChevronDown, CircleHelp, Copy, Download, Eye, EyeOff,
   FileDown, FileJson, Grip, ImagePlus, Info, Layers3, Magnet, Maximize2, Minus, MousePointer2,
-  MoveHorizontal, MoveVertical, Plus, RotateCcw, Save, Trash2, Upload,
+  MoveHorizontal, MoveVertical, Plus, RotateCcw, Undo2, Redo2, Save, Trash2, Upload,
   WandSparkles, X, AlertTriangle, Crosshair, Ruler, CircleDot, CircleCheck,
 } from 'lucide-react';
 import { COMPONENTS, DEFAULT_PARTS, DEFAULT_SETTINGS, ENCLOSURES, CUSTOM_LIMITS, customDimensions, FACES, getPreset, newPartDefaults } from './presets.js';
@@ -31,7 +32,7 @@ import {
 } from './hardwarePresets.js';
 import { hasPartReference, makePartReference } from './partModels.js';
 import { CAD_CATALOG, loadCatalogCad, loadLocalCad, makeMountedCadPart } from './externalCad.js';
-import { needsMeasuredDepth, checkHardwareCollisions, makeHardwarePlacementCheck } from './hardwareCollisions.js';
+import { pcbObstacles, needsMeasuredDepth, checkHardwareCollisions, makeHardwarePlacementCheck } from './hardwareCollisions.js';
 import { JACK_VARIANTS, jackVariant, savedJackVariant, setJackVariant } from './jackVariants.js';
 import { previewCameraPose } from './previewTransforms.js';
 import { ARTWORK_NOZZLES, ARTWORK_RESOLUTIONS, artworkHeight, artworkImportOptions, artworkSourcePaths, fitArtwork, readArtwork, sanitizeArtwork } from './artwork.js';
@@ -642,7 +643,14 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
       </mesh>}
       {showCornerFill && <CornerFillOverlay preset={preset} settings={settings} />}
     </group>
-    {boards.map(board => <PCBModel key={board.id} invalid={invalidParts.has(board.id)} board={board} selected={board.id === selectedBoardId} onSelect={onBoardSelect} />)}
+    {model.pcbOverlap?.length > 0 && <mesh name="pcb-overlap" renderOrder={13} raycast={() => null}>
+      <bufferGeometry>
+        <bufferAttribute attach="attributes-position" args={[model.pcbOverlap, 3]} />
+      </bufferGeometry>
+      <meshBasicMaterial color="#ff1736" toneMapped={false} side={THREE.DoubleSide}
+        transparent opacity={0.9} depthTest={false} depthWrite={false} />
+    </mesh>}
+    {boards.map(board => <PCBModel key={board.id} board={board} selected={board.id === selectedBoardId} onSelect={onBoardSelect} />)}
     {Object.values(model.graphics).map(({ imagePanel, artworkPreview: preview, decoration }) => {
       const lid = imagePanel === 'lid';
       if (!preview || (lid && !settings.showLid)) return null;
@@ -1120,6 +1128,7 @@ export default function App() {
     if (inspectorRef.current) inspectorRef.current.scrollTop = 0;
   }, [imageTab]);
   const artworkRequest = useRef(0);
+  const [cadEdit, setCadEdit] = useState(0);
   const [cadAssets, setCadAssets] = useState({});
   const [cadLoading, setCadLoading] = useState({});
   const [cadErrors, setCadErrors] = useState({});
@@ -1142,6 +1151,9 @@ export default function App() {
   const issues = useMemo(() => [...layoutIssues(parts, settings), ...assemblyIssues(settings), ...pcbIssues, ...hardwareIssues], [parts, settings, pcbIssues, hardwareIssues]);
   const overlaps = useMemo(() => overlappingHoles(parts), [parts]);
   const invalidParts = useMemo(() => new Set(issues.flatMap(issue => [issue.id, issue.relatedId])), [issues]);
+  // PCB intersections have their own 3D overlay. Keep the hole ring for
+  // independent layout errors only, retaining both warnings in the drawing.
+  const invalidHoles = useMemo(() => new Set(issues.filter(issue => !issue.relatedId).map(issue => issue.id)), [issues]);
   const selected = parts.find(p => p.id === selectedId) ?? null;
   const selectedBoard = boards.find(b => b.id === selectedBoardId) ?? null;
   const selectPart = id => { if (id) setImageTab(false); setSelectedId(id); setSelectedBoardId(null); };
@@ -1175,6 +1187,7 @@ export default function App() {
     try {
       const asset = await load();
       if (!isCurrent()) return;
+      setCadEdit(n => n + 1);
       setCadAssets(previous => ({...previous, [part.id]: asset}));
       notify('CAD 로드 성공: ' + asset.label);
     } catch(error) {
@@ -1191,6 +1204,7 @@ export default function App() {
   const onCatalogCad = (part, id) => loadManualCad(part, () => loadCatalogCad(part.type, id));
   const onLocalCad = (part, file) => loadManualCad(part, () => loadLocalCad(file));
   const onRemoveCad = id => {
+    if (cadAssets[id]) setCadEdit(n => n + 1);
     stopAutoCad(id);
     activeManualCadRequest.current.delete(id);
     setCadAssets(previous => { const next={...previous}; delete next[id]; return next; });
@@ -1204,7 +1218,11 @@ export default function App() {
     setCadLoading({});
     setCadErrors({});
   };
-  const onAdjustCad = (id, patch) => setCadAssets(previous => previous[id] ? ({...previous,[id]:{...previous[id],...patch}}) : previous);
+  const onAdjustCad = (id, patch) => {
+    if (!cadAssets[id] || Object.keys(patch).every(k => cadAssets[id][k] === patch[k])) return;
+    setCadEdit(n => n + 1);
+    setCadAssets(previous => ({ ...previous, [id]: { ...previous[id], ...patch } }));
+  };
 
   // Autoload only exact, third-party STEP files. If a real CAD download fails,
   // keep the component hidden rather than rendering an invented placeholder.
@@ -1298,6 +1316,36 @@ export default function App() {
     setArtwork(null);
   };
 
+  const history = useDesignHistory({
+    settings, parts, boards, artworks, originals, imports, imagePanel, imageTab,
+    selectedId, selectedBoardId, activeFace, cadAssets, cadEdit,
+    cadRequests: new Map(activeAutoCadRequest.current), cadLoading, cadErrors,
+  }, (entry, redo) => {
+    ++artworkRequest.current;
+    setArtworkLoading(false);
+    activeManualCadRequest.current.clear();
+    activeAutoCadRequest.current.clear();
+    for (const [id, request] of entry.cadRequests) {
+      if (!entry.cadLoading[id]) activeAutoCadRequest.current.set(id, { id: request.id });
+    }
+    setCadEdit(entry.cadEdit);
+    setCadAssets(entry.cadAssets);
+    setCadLoading({});
+    setCadErrors(entry.cadErrors);
+    setSettings(entry.settings);
+    setParts([...entry.parts]);
+    setBoards(entry.boards);
+    setArtworks(entry.artworks);
+    setOriginals(entry.originals);
+    setImports(entry.imports);
+    setImagePanel(entry.imagePanel);
+    setImageTab(entry.imageTab);
+    setSelectedId(entry.selectedId);
+    setSelectedBoardId(entry.selectedBoardId);
+    setActiveFace(entry.activeFace);
+    notify(redo ? '다시 실행했습니다.' : '수정을 되돌렸습니다.');
+  });
+
   // Keep edit operations entirely local; no project data goes to a server.
   useEffect(() => {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 5, settings, parts, boards, artworks })); }
@@ -1329,13 +1377,22 @@ export default function App() {
     [order[position], order[target]] = [order[target], order[position]];
     replaceArtwork({ order });
   };
-  const computing = casePreview?.key !== caseKey || graphics.top.computing || graphics.lid.computing;
   const currentCase = casePreview?.mountingPanel === settings.mountingPanel ? casePreview : null;
+  const overlapKey = useMemo(() => pcbIssues.length || hardwareIssues.some(issue => issue.relatedId)
+    ? { pcbIssues, hardwareIssues } : null, [pcbIssues, hardwareIssues]);
+  const collisionPreview = useMeshPreview('pcb', overlapKey, () => ({
+    preset, settings, parts: cuts, boards, checkCase: pcbIssues.some(issue => !issue.relatedId),
+    obstacles: pcbObstacles(parts, preset, settings, cadAssets, hardwareIssues),
+  }));
+  const computing = casePreview?.key !== caseKey || graphics.top.computing || graphics.lid.computing ||
+    (overlapKey !== null && collisionPreview?.key !== overlapKey);
   const model = {
+    pcbOverlap: collisionPreview?.key === overlapKey ? collisionPreview?.vertices : null,
     shell: graphics.top.artworkPreview?.panel ?? currentCase?.shell,
     lid: graphics.lid.artworkPreview?.panel ?? currentCase?.lid,
     graphics,
-    error: (casePreview?.key === caseKey && casePreview.error) || graphics.top.error || graphics.lid.error,
+    error: (casePreview?.key === caseKey && casePreview.error) || graphics.top.error || graphics.lid.error ||
+      (collisionPreview?.key === overlapKey && collisionPreview?.error),
   };
 
   const updatePart = (id, patch) => setParts(list => list.map(p => p.id === id ? { ...p, ...patch } : p));
@@ -1542,6 +1599,10 @@ export default function App() {
       <h1 className="project-title">{settings.enclosure === 'custom' ? '사용자 지정' : settings.enclosure} <span>{preset.w} × {preset.l} × {round1(preset.h + settings.lidThickness)} mm</span></h1>
       <div className="header-actions">
         <input type="file" ref={fileRef} accept=".json,application/json" onChange={loadJson} hidden />
+        <button className="top-btn subtle history-btn" aria-label="되돌리기" title="되돌리기 (⌘/Ctrl + Z)"
+          disabled={!history.canUndo} onClick={history.undo}><Undo2 size={17} /></button>
+        <button className="top-btn subtle history-btn" aria-label="다시 실행" title="다시 실행 (⌘/Ctrl + Shift + Z)"
+          disabled={!history.canRedo} onClick={history.redo}><Redo2 size={17} /></button>
         <button className="top-btn subtle" onClick={reset} title="초기화"><RotateCcw size={16} /> <span>초기화</span></button>
         <button className="top-btn subtle" onClick={() => fileRef.current?.click()} title="프로젝트 불러오기"><Upload size={16} /> <span>불러오기</span></button>
         <button className="top-btn subtle" onClick={saveJson} title="프로젝트 저장"><Save size={16} /> <span>설계 저장</span></button>
@@ -1598,7 +1659,7 @@ export default function App() {
           <section id="preview" className="model-panel">
             <div className="panel-top"><h2><Box size={17} />3D 미리보기</h2>
             <div className="model-toolbar"><button aria-pressed={settings.showLid} onClick={() => setSettings(s => ({ ...s, showLid: !s.showLid }))} className={settings.showLid ? 'active' : ''}>{settings.showLid ? <Eye size={15} /> : <EyeOff size={15} />} 하판</button><button aria-pressed={settings.exploded} disabled={!settings.showLid} onClick={() => setSettings(s => ({ ...s, exploded: !s.exploded }))} className={settings.exploded ? 'active' : ''}><Layers3 size={15} /> 분해도</button><button aria-pressed={settings.xray} onClick={() => setSettings(s => ({ ...s, xray: !s.xray }))} className={settings.xray ? 'active' : ''}><Eye size={15} /> 내부 보기</button></div></div>
-            <ModelPreview model={model} computing={computing} settings={settings} preset={preset} parts={parts} selectedId={selectedId} onSelect={selectPart} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} cadAssets={cadAssets} showArtworkWarning={showThickenWarning} overlaps={overlaps} invalidParts={invalidParts} />
+            <ModelPreview model={model} computing={computing} settings={settings} preset={preset} parts={parts} selectedId={selectedId} onSelect={selectPart} onFace={onFace} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} cadAssets={cadAssets} showArtworkWarning={showThickenWarning} overlaps={overlaps} invalidParts={invalidHoles} />
 
           </section>
         </div>

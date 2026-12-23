@@ -1,5 +1,5 @@
 import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
-import { buildArtwork, buildLid, buildShell } from './geometry.js';
+import { buildPCBOverlap, buildArtwork, buildLid, buildShell } from './geometry.js';
 
 function serialize(geometry, transfers) {
   const position = geometry.attributes.position.array;
@@ -10,12 +10,16 @@ function serialize(geometry, transfers) {
   return { position, normal, index };
 }
 
-self.onmessage = async ({ data: { id, kind, preset, settings, parts, artwork, imagePanel } }) => {
+self.onmessage = async ({ data: { id, kind, preset, settings, parts, artwork, imagePanel, boards, obstacles, checkCase } }) => {
   const geometries = [];
   const transfers = [];
   try {
     let result;
-    if (kind === 'case') {
+    if (kind === 'pcb') {
+      const vertices = await buildPCBOverlap({ preset, settings, parts, boards, obstacles, checkCase });
+      transfers.push(vertices.buffer);
+      result = { vertices };
+    } else if (kind === 'case') {
       const shell = (await buildShell(preset, settings, parts)).geometry;
       geometries.push(shell);
       const lid = (await buildLid(preset, settings, parts)).geometry;

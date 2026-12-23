@@ -33,6 +33,7 @@ export function useMeshPreview(kind, key, inputs) {
         worker.current.onmessage = ({ data }) => {
           if (canceled || data.id !== id) return;
           if (data.error) setPreview({ key, error: data.error });
+          else if (kind === 'pcb') setPreview({ key, vertices: data.result.vertices });
           else if (kind === 'case') {
             setPreview({ key, shell: restore(data.result.shell), lid: restore(data.result.lid), mountingPanel: inputs.settings.mountingPanel });
           } else {
@@ -46,7 +47,7 @@ export function useMeshPreview(kind, key, inputs) {
           worker.current = null;
           if (!canceled) setPreview({ key, error: event.message || '미리보기 메시를 생성하지 못했습니다.' });
         };
-        worker.current.postMessage({ id, kind, ...inputs });
+        worker.current.postMessage({ id, kind, ...(typeof inputs === 'function' ? inputs() : inputs) });
       } catch (error) {
         setPreview({ key, error: error.message });
       }

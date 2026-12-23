@@ -154,3 +154,38 @@ export function makeHardwarePlacementCheck(parts, boards, preset, settings, asse
       fixed.every(({ part, box }) => part.id === source.id || !overlap(candidate, box));
   };
 }
+
+// Send only potentially intersecting hardware to the preview worker. Keep CAD
+// triangles in world coordinates so the overlay follows the actual mounting.
+export function pcbObstacles(parts, preset, settings, assets, issues) {
+  const ids = new Set(issues.filter(i => i.relatedId).map(i => i.id));
+  const obstacles = [];
+  for (const source of parts) {
+    if (!ids.has(source.id)) continue;
+    const { part, thickness } = partMount(source, settings);
+    const asset = assets[source.id];
+    const model = asset ? makeMountedCadPart(part, preset, thickness, asset) : makePartReference(part, preset, thickness);
+    if (!model) {
+      const box = mountedBounds(source, preset, settings, asset);
+      if (box) obstacles.push({ min: box.min.toArray(), max: box.max.toArray() });
+      continue;
+    }
+    model.updateMatrixWorld(true);
+    model.traverse(node => {
+      if (!node.isMesh) return;
+      const geometry = node.geometry;
+      const pos = geometry.attributes.position;
+      const vertices = new Float32Array(pos.count * 3);
+      const point = new THREE.Vector3();
+      for (let i = 0; i < pos.count; i++) {
+        point.fromBufferAttribute(pos, i).applyMatrix4(node.matrixWorld).toArray(vertices, i * 3);
+      }
+      obstacles.push({ vertices, indices: geometry.index?.array });
+      if (!asset) {
+        geometry.dispose();
+        node.material.dispose();
+      }
+    });
+  }
+  return obstacles;
+}

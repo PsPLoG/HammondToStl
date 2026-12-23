@@ -722,3 +722,10 @@ button { -webkit-tap-highlight-color: transparent; }
 .drawing-panel .panel-top { flex-wrap:wrap; gap:4px; }
 .panel-images { margin-bottom:10px; }
 .panel-images button { flex:1; justify-content:center; }
+
+.header-actions .history-btn { padding: 0 7px; }
+.header-actions .history-btn:disabled { opacity: .38; cursor: default; background: transparent; }
+@media (max-width: 420px) {
+  .topbar-main .header-actions { gap: 3px; flex-wrap: wrap; }
+  .header-actions .top-btn { padding: 0 5px; }
+}

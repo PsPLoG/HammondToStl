@@ -1,3 +1,4 @@
+import { intersectionVertices } from './pcbOverlap.js';
 import { stackPlan } from './colorStack.js';
 import * as THREE from 'three';
 import ManifoldModule from 'manifold-3d';
@@ -47,7 +48,7 @@ function solidKernel() {
 }
 
 async function withSolidKernel(build) {
-  const { Manifold, CrossSection } = await solidKernel();
+  const { Manifold, CrossSection, Mesh } = await solidKernel();
   const solids = [];
   const keep = solid => {
     solids.push(solid);
@@ -70,7 +71,7 @@ async function withSolidKernel(build) {
     return place(Manifold.cylinder(depth, radius, radius, segments, true), position, [x - 90, y, z]);
   };
   try {
-    return build({ Manifold, CrossSection, keep, place, extrude, cylinder });
+    return build({ Manifold, CrossSection, Mesh, keep, place, extrude, cylinder });
   } finally {
     for (const solid of solids.reverse()) solid.delete();
   }
@@ -568,4 +569,11 @@ export function create3MFArchive(shell, lid, relief = null, color = null, mounti
 export function export3MF(shell, lid, prefix, relief, color, mountingPanel) {
   const archive = create3MFArchive(shell, lid, relief, color, mountingPanel);
   downloadBlob(new Blob([archive],{type:'model/3mf'}),prefix+'_Bambu_Studio.3mf');
+}
+
+export function buildPCBOverlap({ preset, settings, parts, boards, obstacles, checkCase }) {
+  return withSolidKernel(ctx => {
+    const solids = checkCase ? [makeShell(preset, settings, parts, ctx), makeLid(preset, settings, parts, ctx)] : [];
+    return intersectionVertices(ctx, boards, solids, obstacles);
+  });
 }
