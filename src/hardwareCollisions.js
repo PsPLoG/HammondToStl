@@ -1,9 +1,11 @@
+import { getFastenerLayout, webLimits, TAB_RISE, getLidTabs } from './fasteners.js';
 import { pcbSpan } from './pcb.js';
 import * as THREE from 'three';
 import { CAD_CATALOG, makeMountedCadPart } from './externalCad.js';
 import { COMPONENTS } from './presets.js';
 import { partMount, partWorld } from './layout.js';
-import { makePartReference } from './partModels.js';
+import { hardwarePreset } from './hardwarePresets.js';
+import { hasPartReference, makePartReference } from './partModels.js';
 
 function pcbBounds(board) {
   const { low, high } = pcbSpan(board);
@@ -17,11 +19,15 @@ function isAlphaPot(part) {
   return part.type === 'potentiometer' && (!part.hardwareVariant || part.hardwareVariant === 'alpha');
 }
 
+export function needsMeasuredDepth(part) {
+  return !isAlphaPot(part) && !hasPartReference(part);
+}
+
 function mountedBounds(source, preset, settings, asset) {
   const { part, thickness } = partMount(source, settings);
   const model = asset ? makeMountedCadPart(part, preset, thickness, asset) : makePartReference(part, preset, thickness);
   if (!model) {
-    if (!isAlphaPot(part)) return null;
+    if (!isAlphaPot(part) && !(part.insideDepth > 0)) return null;
     // Measured from the built-in RV16AF CAD at its mounting plane. Keep checking
     // the layout while the external STEP is downloading or unavailable.
     const { position, rotation } = partWorld(part, preset, thickness, thickness / 2);
@@ -30,6 +36,13 @@ function mountedBounds(source, preset, settings, asset) {
         -THREE.MathUtils.degToRad(part.potAngle || 0)));
     const matrix = new THREE.Matrix4().makeRotationFromQuaternion(orientation);
     matrix.setPosition(...position);
+    if (!isAlphaPot(part)) {
+      const spec = hardwarePreset(part);
+      const [width, length] = (spec?.sideView ? null : spec?.body) ?? [part.keepout, part.keepout];
+      const offset = spec?.bodyOffset ?? 0;
+      return new THREE.Box3(new THREE.Vector3(-width/2, -thickness - part.insideDepth, offset - length/2),
+        new THREE.Vector3(width/2, -thickness, offset + length/2)).applyMatrix4(matrix);
+    }
     return new THREE.Box3(new THREE.Vector3(-8.25, -15.6, -8.25),
       new THREE.Vector3(8.25, 15, 16.25)).applyMatrix4(matrix);
   }
@@ -49,50 +62,82 @@ function overlap(a, b) {
     Math.min(a.max[axis], b.max[axis]) - Math.max(a.min[axis], b.min[axis]) > 0.01);
 }
 
+// Test the assembled case. The mounting wall itself is allowed to intersect
+// the shaft, but the opposite wall, lid tabs and full-height bosses are not.
+function caseCheck(preset, settings) {
+  const mounting = getFastenerLayout(preset, settings);
+  const { centers, radius } = mounting;
+  const web = webLimits(preset, mounting);
+  const tabs = getLidTabs(preset, settings);
+  const xLimit = preset.w / 2 - settings.wall;
+  const zLimit = preset.l / 2 - settings.wall;
+  const roof = preset.h - settings.wall;
+  return (source, { min, max }) => {
+    const face = partMount(source, settings).part.face;
+    if ((face !== 'left' && min.x < -xLimit - .01) || (face !== 'right' && max.x > xLimit + .01) ||
+        (face !== 'back' && min.z < -zLimit - .01) || (face !== 'front' && max.z > zLimit + .01) ||
+        (face !== 'lid' && min.y < -.01) || (face !== 'top' && max.y > roof + .01)) {
+      return '부품 3D 외형이 내벽 또는 반대편 판과 겹칩니다.';
+    }
+    if (min.y >= roof || max.y <= 0) return null;
+    if (centers.some(([x,z]) => {
+      const dx = Math.max(min.x - x, x - max.x, 0);
+      const dz = Math.max(min.z - z, z - max.z, 0);
+      return Math.hypot(dx, dz) < radius - .01 ||
+        ((x < 0 ? -min.x : max.x) > web.startX + .01 && (z < 0 ? -min.z : max.z) > web.startZ + .01);
+    })) return '부품 3D 외형이 체결 기둥 또는 외벽 보강부와 겹칩니다.';
+    if (min.y < TAB_RISE - .01 && tabs.some(({ x, z, width, length }) =>
+      min.x < x + width/2 - .01 && max.x > x - width/2 + .01 &&
+      min.z < z + length/2 - .01 && max.z > z - length/2 + .01)) {
+      return '부품 3D 외형이 하판 정렬 탭과 겹칩니다.';
+    }
+    return null;
+  };
+}
+
 export function checkHardwareCollisions(parts, boards, preset, settings, assets) {
-  if (!boards.length && new Set(parts.map(part => part.face)).size < 2) return [];
+  const structuralIssue = caseCheck(preset, settings);
   const hardware = parts.map(part => ({ part, box: mountedBounds(part, preset, settings, assets[part.id]) }))
     .filter(item => item.box);
-  const pcbs = boards.map(board => ({ name: board.name, box: pcbBounds(board) }));
+  const pcbs = boards.map(board => ({ id: board.id, name: board.name, box: pcbBounds(board) }));
   const issues = [];
   const label = part => part.jackRole?.toUpperCase() ?? COMPONENTS[part.type].label;
   for (const [i, { part, box }] of hardware.entries()) {
+    const error = structuralIssue(part, box);
+    if (error) issues.push({ id: part.id, error });
     for (const other of hardware.slice(i + 1)) {
-      if (part.face === other.part.face || !overlap(box, other.box)) continue;
+      if (!overlap(box, other.box)) continue;
       issues.push(
         { id: part.id, error: `${label(other.part)} 부품과 3D 외형 겹침` },
         { id: other.part.id, error: `${label(part)} 부품과 3D 외형 겹침` },
       );
     }
     for (const board of pcbs) {
-      if (overlap(box, board.box)) issues.push({ id: part.id, error: `${board.name}와 3D 외형 겹침` });
+      if (overlap(box, board.box)) issues.push({ id: part.id, relatedId: board.id, error: `${label(part)} ↔ ${board.name}: 3D 외형 겹침` });
     }
   }
   return issues;
 }
 
-export function makeHardwarePlacementCheck(parts, boards, preset, settings, assets) {
+export function makeHardwarePlacementCheck(parts, boards, preset, settings, assets, moving = p => p.face === 'top' && p.type === 'potentiometer') {
+  const structuralIssue = caseCheck(preset, settings);
   const existing = new Map(parts.map(part => [part.id, part]));
-  const fixed = parts.map(part => ({ part, box: mountedBounds(part, preset, settings, assets[part.id]) }))
+  const fixed = parts.filter(p => !moving(p)).map(part => ({ part, box: mountedBounds(part, preset, settings, assets[part.id]) }))
     .filter(item => item.box);
   const pcbs = boards.map(pcbBounds);
   const alpha = CAD_CATALOG.potentiometer[0];
   const cachedAlpha = Object.values(assets).find(asset => asset.id === alpha.id);
   const defaultAlpha = cachedAlpha && { ...cachedAlpha, ...alpha, offsetX: 0, offsetY: 0, offsetZ: 0 };
   const centered = new Map();
-  const fixedByFace = new Map();
   const candidate = new THREE.Box3();
   const position = new THREE.Vector3();
   return source => {
-    if (!fixedByFace.has(source.face)) fixedByFace.set(source.face, fixed.filter(({ part }) => part.face !== source.face));
-    const obstacles = fixedByFace.get(source.face);
-    if (!pcbs.length && !obstacles.length) return true;
     const original = existing.get(source.id);
     const linked = original && original.hardwareVariant === source.hardwareVariant && original.jackType === source.jackType
       ? assets[source.id] : null;
     const asset = linked ?? (isAlphaPot(source) ? defaultAlpha : null);
     const key = JSON.stringify([source.face, source.type, source.hardwareVariant, source.jackType,
-      source.jackRole, source.potAngle, source.knobDiameter, linked && source.id]);
+      source.jackRole, source.potAngle, source.knobDiameter, source.keepout, source.insideDepth, linked && source.id]);
     if (!centered.has(key)) {
       centered.set(key, mountedBounds({ ...source, u: 0, v: 0 }, preset, settings, asset));
     }
@@ -105,7 +150,7 @@ export function makeHardwarePlacementCheck(parts, boards, preset, settings, asse
     position.y -= origin[1];
     position.z -= origin[2];
     candidate.copy(bounds).translate(position);
-    return pcbs.every(box => !overlap(candidate, box)) &&
-      obstacles.every(({ part, box }) => part.id === source.id || !overlap(candidate, box));
+    return !structuralIssue(source, candidate) && pcbs.every(box => !overlap(candidate, box)) &&
+      fixed.every(({ part, box }) => part.id === source.id || !overlap(candidate, box));
   };
 }

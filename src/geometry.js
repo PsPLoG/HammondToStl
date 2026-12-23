@@ -5,7 +5,7 @@ import { growArtworkContours } from './artworkGrowth.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { strToU8, zipSync } from 'fflate';
 import { partMount, partWorld } from './layout.js';
-import { COMPACT_SCREW, getFastenerLayout, getCornerWebs, getLidTabs } from './fasteners.js';
+import { COMPACT_SCREW, getFastenerLayout, getCornerWebs, getLidTabs, TAB_RISE } from './fasteners.js';
 import { artworkColor, artworkContours, DEFAULT_ARTWORK_NOZZLE } from './artwork.js';
 
 
@@ -151,10 +151,10 @@ function makeLid(preset, settings, parts, { Manifold, keep, place, extrude, cyli
     const plate = extrude(roundedRectangle(w, l, radius), t, -t);
 
     // Register the plate against the inner walls with four short, overlapping tabs.
-    const tabHeight = 1.7;
-    const y = tabHeight / 2 - 0.2;
+    const tabHeight = TAB_RISE + 0.3;
+    const y = TAB_RISE - tabHeight / 2;
     const tabs = getLidTabs(preset, settings).map(({ x, z, width, length }) =>
-      place(Manifold.cube([width, tabHeight + 0.2, length], true), [x, y, z]));
+      place(Manifold.cube([width, tabHeight, length], true), [x, y, z]));
     const lid = keep(Manifold.union([plate, ...tabs]));
     const posts = getFastenerLayout(preset, settings).centers;
     const isScrew = settings.closure === 'screw';

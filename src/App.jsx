@@ -31,7 +31,7 @@ import {
 } from './hardwarePresets.js';
 import { hasPartReference, makePartReference } from './partModels.js';
 import { CAD_CATALOG, loadCatalogCad, loadLocalCad, makeMountedCadPart } from './externalCad.js';
-import { checkHardwareCollisions, makeHardwarePlacementCheck } from './hardwareCollisions.js';
+import { needsMeasuredDepth, checkHardwareCollisions, makeHardwarePlacementCheck } from './hardwareCollisions.js';
 import { JACK_VARIANTS, jackVariant, savedJackVariant, setJackVariant } from './jackVariants.js';
 import { previewCameraPose } from './previewTransforms.js';
 import { ARTWORK_NOZZLES, ARTWORK_RESOLUTIONS, artworkHeight, artworkImportOptions, artworkSourcePaths, fitArtwork, readArtwork, sanitizeArtwork } from './artwork.js';
@@ -89,11 +89,11 @@ function sanitizeProject(json) {
     const keepout = clamp(Number(x.keepout) || dimensions.keepout, hole, 45);
     const knobDiameter = spec?.knobs?.includes(x.knobDiameter) ? x.knobDiameter : undefined;
     const potAngle = x.type === 'potentiometer' && [0, 90, 180, 270].includes(x.potAngle) ? x.potAngle : undefined;
-    return { id, ...(x.type === "potentiometer" && x.caption && { caption: knobText(x) }), type: x.type, hardwareVariant, knobDiameter, potAngle, jackType, jackRole, face: x.face,
+    return { id, ...(Number(x.insideDepth) > 0 && { insideDepth: clamp(Number(x.insideDepth), 0, 999) }), ...(x.type === "potentiometer" && x.caption && { caption: knobText(x) }), type: x.type, hardwareVariant, knobDiameter, potAngle, jackType, jackRole, face: x.face,
       u: Number.isFinite(Number(x.u)) ? Number(x.u) : 0, v: Number.isFinite(Number(x.v)) ? Number(x.v) : 0, hole, keepout };
   });
   const boardPreset = getPreset(s);
-  const usedBoards = new Set();
+  const usedBoards = new Set(used);
   const boards = (Array.isArray(json.boards) ? json.boards : []).filter(Boolean).slice(0, 10).map(raw => {
     const board = sanitizePCB(raw, boardPreset, s);
     if (usedBoards.has(board.id)) board.id = idGen();
@@ -396,14 +396,15 @@ function FaceDiagram({ net, reversePanel, active, settings, parts, face, selecte
           {face === 'top' && artworkPreview?.layers.filter(layer => layer.captionColor).map(layer =>
             <path key={layer.colorIndex} d={layer.path} fill={layer.captionColor} fillRule="evenodd" pointerEvents="none" />)}
           {face === 'top' && boards.map(board => {
+            const invalid = invalidParts.has(board.id);
             const shown = { u: board.x, v: board.z * depthDirection };
             return <g key={board.id} className="pcb-footprint" role="button" aria-label={board.name + ' 위치 이동'}
               onPointerDown={ev => startBoardDrag(ev, board)}>
               <rect x={shown.u - board.width/2} y={shown.v - board.length/2}
                 width={board.width} height={board.length} rx="0.8"
-                fill={selectedBoardId === board.id ? '#66cda0' : '#8dccb1'}
+                fill={invalid ? '#ed233b' : selectedBoardId === board.id ? '#66cda0' : '#8dccb1'}
                 fillOpacity={selectedBoardId === board.id ? .35 : .19}
-                stroke={selectedBoardId === board.id ? '#16885b' : '#50a486'}
+                stroke={invalid ? '#ed233b' : selectedBoardId === board.id ? '#16885b' : '#50a486'}
                 strokeWidth={selectedBoardId === board.id ? .8 : .42}
                 strokeDasharray={selectedBoardId === board.id ? '0' : '2 1.5'} />
               <text x={shown.u} y={shown.v} textAnchor="middle" fontSize="3.2" fill="#1e8062" fontWeight="800" pointerEvents="none">{board.name}</text>
@@ -641,7 +642,7 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
       </mesh>}
       {showCornerFill && <CornerFillOverlay preset={preset} settings={settings} />}
     </group>
-    {boards.map(board => <PCBModel key={board.id} board={board} selected={board.id === selectedBoardId} onSelect={onBoardSelect} />)}
+    {boards.map(board => <PCBModel key={board.id} invalid={invalidParts.has(board.id)} board={board} selected={board.id === selectedBoardId} onSelect={onBoardSelect} />)}
     {Object.values(model.graphics).map(({ imagePanel, artworkPreview: preview, decoration }) => {
       const lid = imagePanel === 'lid';
       if (!preview || (lid && !settings.showLid)) return null;
@@ -911,7 +912,7 @@ function TopMenu({ onImage, settings, setSettings, face, parts, onAdd, boards, c
   </nav>;
 }
 
-function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete, issues, cadAssets, onCatalogCad, onLocalCad, onRemoveCad, onAdjustCad, cadLoading, cadErrors }) {
+function Inspector({ checkStatus, selected, parts, settings, onUpdate, onDuplicate, onDelete, issues, cadAssets, onCatalogCad, onLocalCad, onRemoveCad, onAdjustCad, cadLoading, cadErrors }) {
   const selectedPreset = getPreset(settings);
   const d = selected ? faceScreenClearances(selected, faceSize(settings, selected.face)) : null;
   const next = selected ? nearestNeighbor(selected, parts) : null;
@@ -933,7 +934,7 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
       {selected.type === 'potentiometer' && selected.face === 'top' &&
         <CaptionEditor key={selected.id} part={selected} onUpdate={onUpdate} maxDepth={maxInlay(settings)} />}
       {selected.type === 'audioJack' && <div className="inspector-section"><h4><Box size={15} /> 인풋/아웃풋 잭 타입</h4>
-        <select className="cad-select" value={jackVariant(selected).id} onChange={event => { onUpdate(selected.id, setJackVariant(selected, event.target.value)); onRemoveCad(selected.id); }}>
+        <select className="cad-select" value={jackVariant(selected).id} onChange={event => { onUpdate(selected.id, setJackVariant({ ...selected, insideDepth: undefined }, event.target.value)); onRemoveCad(selected.id); }}>
           {Object.values(JACK_VARIANTS).map(variant => <option key={variant.id} value={variant.id}>{variant.label}</option>)}
         </select>
         <p className="micro-help">{jackVariant(selected).note}</p>
@@ -944,7 +945,7 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
         <h4><Box size={15} /> 부품 프리셋</h4>
         <select aria-label="부품 프리셋" className="cad-select"
           value={selected.hardwareVariant ?? DEFAULT_HARDWARE[selected.type]} onChange={event => {
-            onUpdate(selected.id, setHardwarePreset(selected, event.target.value));
+            onUpdate(selected.id, setHardwarePreset({ ...selected, insideDepth: undefined }, event.target.value));
             onRemoveCad(selected.id);
           }}>
           {Object.entries(HARDWARE_PRESETS[selected.type]).map(([id, variant]) =>
@@ -985,7 +986,11 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
             : <p className="micro-help">기본 모델은 흰색 DC-022 2.1 mm 참고 모델입니다. <a href="https://www.taydaelectronics.com/datasheets/A-2237.pdf" target="_blank" rel="noopener noreferrer">치수 도면</a></p>)}
         {!cadAssets[selected.id] && selected.type === 'potentiometer' && hasPartReference(selected) &&
           <p className="micro-help">부품과 단자 외형을 재현한 참고 모델입니다. PCB 체결 치수는 실부품과 확인하세요.</p>}
-        {!cadAssets[selected.id] && !hasPartReference(selected) && <p className="micro-help">3D CAD 미연결: 부품 모형을 표시하지 않습니다. (홀은 그대로 표시)</p>}
+        {!cadAssets[selected.id] && needsMeasuredDepth(selected) && <>
+          <NumberField label="내벽에서 안쪽 돌출 깊이" min={0} max={999} value={selected.insideDepth ?? 0}
+            onCommit={insideDepth => onUpdate(selected.id, { insideDepth })} />
+          <p className="micro-help">{selected.insideDepth > 0 ? '실측 깊이와 몸체 치수(없으면 간섭 지름)로 직육면체 범위를 검사합니다.' : '깊이 0 mm는 내부 3D 검사에서 제외됩니다. 실측 깊이를 입력하거나 CAD를 연결하세요.'}</p>
+        </>}
         <select className="cad-select" value={cadAssets[selected.id]?.id || ''} disabled={!!cadLoading[selected.id]} onChange={event => event.target.value ? onCatalogCad(selected, event.target.value) : onRemoveCad(selected.id)}>
           <option value="">{hasPartReference(selected) ? '기본 참고 모델' : 'CAD 없음 — 3D 모형 숨김'}</option>
           {cadAssets[selected.id]?.id === 'local' && <option value="local">{cadAssets[selected.id].label}</option>}
@@ -1008,12 +1013,12 @@ function Inspector({ selected, parts, settings, onUpdate, onDuplicate, onDelete,
         <div className="inspector-ok"><CircleCheck size={15} /><span>현재 부품의 기본 간격 조건 통과</span></div>}
       <div className="inspect-actions"><button onClick={() => onDuplicate(selected.id)}><Copy size={15} /> 복제</button><button className="delete" onClick={() => onDelete(selected.id)}><Trash2 size={15} /> 삭제</button></div>
     </div>}
-    <div className="inspector-bottom"><div className="inspector-bottom-top"><span>LAYOUT CHECK</span><strong>{issueCount === 0 ? 'PASS' : `${issueCount} ISSUES`}</strong></div><p>{issueCount ? '충돌 또는 벽 간격 부족이 있습니다. 수정하면 STL을 내보낼 수 있습니다.' : '설계된 부품 간 기본 간격이 확인되었습니다.'}</p></div>
+    <div className="inspector-bottom"><div className="inspector-bottom-top"><span>LAYOUT CHECK</span><strong>{issueCount === 0 ? checkStatus : `${issueCount} ISSUES`}</strong></div><p>{issueCount ? '충돌 또는 벽 간격 부족이 있습니다. 수정하면 STL을 내보낼 수 있습니다.' : '설계된 부품 간 기본 간격이 확인되었습니다.'}</p></div>
   </>;
 }
 
-function PCBInspector({ board, boards, preset, settings, onUpdate, onDelete, issueCount }) {
-  const issue = checkPCBLayout(boards, preset, settings, getFastenerLayout(preset, settings)).find(i => i.id === board.id);
+function PCBInspector({ checkStatus, board, pcbIssues, preset, settings, onUpdate, onDelete, issueCount }) {
+  const boardIssues = pcbIssues.filter(i => i.id === board.id || i.relatedId === board.id);
   return <>
     <div className="inspector-body">
       <div className="selected-meta"><div className="pcb-inspector-icon"><Layers3 size={24} /></div>
@@ -1045,12 +1050,12 @@ function PCBInspector({ board, boards, preset, settings, onUpdate, onDelete, iss
         <NumberField label="중심 Z" value={board.z} onCommit={z => onUpdate(board.id,{z})} />
         <NumberField label="하판 위 높이 Y" value={board.bottomY} min={0} max={preset.h} onCommit={bottomY => onUpdate(board.id,{bottomY})} />
       </div><p className="micro-help">하판 접합면 Y=0 기준, 상판 내부 천장 Y={(preset.h-settings.wall).toFixed(1)} mm</p></div>
-      {issue ? <div className="inspector-alert"><AlertTriangle size={15} /><span>{issue.error}</span></div> :
+      {boardIssues.length ? boardIssues.map(({ error }, index) => <div key={index} className="inspector-alert"><AlertTriangle size={15} /><span>{error}</span></div>) :
         <div className="inspector-ok"><CircleCheck size={15} /><span>내벽·기둥·다른 PCB와의 기본 간섭 검사 통과</span></div>}
       <p className="micro-help">선택한 판의 2D 도면에서 PCB 영역을 드래그할 수 있습니다.</p>
       <div className="inspect-actions"><button className="delete" onClick={() => onDelete(board.id)}><Trash2 size={15} /> PCB 삭제</button></div>
     </div>
-    <div className="inspector-bottom"><div className="inspector-bottom-top"><span>LAYOUT CHECK</span><strong>{issueCount === 0 ? 'PASS' : issueCount + ' ISSUES'}</strong></div><p>STL 출력에는 기판을 포함하지 않습니다.</p></div>
+    <div className="inspector-bottom"><div className="inspector-bottom-top"><span>LAYOUT CHECK</span><strong>{issueCount === 0 ? checkStatus : issueCount + ' ISSUES'}</strong></div><p>STL 출력에는 기판을 포함하지 않습니다.</p></div>
   </>;
 }
 
@@ -1129,11 +1134,14 @@ export default function App() {
   const fileRef = useRef(null);
   const preset = useMemo(() => getPreset(settings), [settings.enclosure, settings.custom, settings.lidThickness]);
   const pcbIssues = useMemo(() => checkPCBLayout(boards, preset, settings, getFastenerLayout(preset, settings)), [boards, preset, settings]);
+  const cadPending = parts.some(p => cadLoading[p.id]);
+  const unchecked = parts.filter(p => !cadAssets[p.id] && needsMeasuredDepth(p) && !p.insideDepth);
+  const checkStatus = cadPending ? 'LOADING' : unchecked.length ? 'PARTIAL' : 'PASS';
   const hardwareIssues = useMemo(() => checkHardwareCollisions(parts, boards, preset, settings, cadAssets),
-    [parts, boards, preset, settings.wall, settings.lidThickness, settings.mountingPanel, cadAssets]);
+    [parts, boards, preset, settings, cadAssets]);
   const issues = useMemo(() => [...layoutIssues(parts, settings), ...assemblyIssues(settings), ...pcbIssues, ...hardwareIssues], [parts, settings, pcbIssues, hardwareIssues]);
   const overlaps = useMemo(() => overlappingHoles(parts), [parts]);
-  const invalidParts = useMemo(() => new Set(issues.map(issue => issue.id)), [issues]);
+  const invalidParts = useMemo(() => new Set(issues.flatMap(issue => [issue.id, issue.relatedId])), [issues]);
   const selected = parts.find(p => p.id === selectedId) ?? null;
   const selectedBoard = boards.find(b => b.id === selectedBoardId) ?? null;
   const selectPart = id => { if (id) setImageTab(false); setSelectedId(id); setSelectedBoardId(null); };
@@ -1371,7 +1379,7 @@ export default function App() {
     const seed = newPartDefaults(idGen(), type, activeFace, settings.enclosure);
     const oriented = settings.mountingPanel === 'lid' && ['left', 'right'].includes(activeFace)
       ? flipWallPart(seed) : seed;
-    const newPart = findOpenSpot(oriented, parts, settings);
+    const newPart = findOpenSpot(oriented, parts, settings, makeHardwarePlacementCheck(parts, boards, preset, settings, cadAssets, () => false));
     if (!newPart) { notify('이 면에 부품을 추가할 여유 공간이 없습니다.', 'error'); return; }
     setParts(list => [...list, newPart]);
     selectPart(newPart.id);
@@ -1386,7 +1394,8 @@ export default function App() {
   const duplicatePart = (id) => {
     const original = parts.find(p => p.id === id);
     if (!original) return;
-    const dup = findOpenSpot({ ...original, id: idGen(), u: original.u + clearanceDiameter(original), v: original.v + 10 }, parts, settings);
+    const dup = findOpenSpot({ ...original, id: idGen(), u: original.u + clearanceDiameter(original), v: original.v + 10 }, parts, settings,
+      makeHardwarePlacementCheck(parts, boards, preset, settings, cadAssets, () => false));
     if (!dup) { notify('이 면에 부품을 복제할 여유 공간이 없습니다.', 'error'); return; }
     setParts(list => [...list, dup]);
     selectPart(dup.id);
@@ -1394,7 +1403,7 @@ export default function App() {
   };
   const autoSpace = (screenAxis) => {
     let axis = screenAxis;
-    const fitsHardware = makeHardwarePlacementCheck(parts, boards, preset, settings, cadAssets);
+    const fitsHardware = makeHardwarePlacementCheck(parts, boards, preset, settings, cadAssets, p => p.face === activeFace);
     if (unfolded && ['left','right'].includes(activeFace)) axis = axis === 'u' ? 'v' : 'u';
     const result = distribute(parts, activeFace, axis, settings, fitsHardware);
     if (result.error) { notify(result.error, 'error'); return; }
@@ -1536,8 +1545,8 @@ export default function App() {
         <button className="top-btn subtle" onClick={reset} title="초기화"><RotateCcw size={16} /> <span>초기화</span></button>
         <button className="top-btn subtle" onClick={() => fileRef.current?.click()} title="프로젝트 불러오기"><Upload size={16} /> <span>불러오기</span></button>
         <button className="top-btn subtle" onClick={saveJson} title="프로젝트 저장"><Save size={16} /> <span>설계 저장</span></button>
-        <button aria-label="3MF 다운로드" className="top-btn export-color" disabled={busy || artworkLoading || issues.length > 0} onClick={exportBambu} title="이미지와 글자 포함 · 3MF 다운로드"><FileDown size={16}/> 3MF</button>
-        <button aria-label="STL 다운로드" className="top-btn export-shell" disabled={busy || issues.length > 0} onClick={exportAll} title={issues.length ? '간섭 오류 해결 후 사용 가능' : '케이스만 · STL ZIP 다운로드'}>
+        <button aria-label="3MF 다운로드" className="top-btn export-color" disabled={busy || cadPending || artworkLoading || issues.length > 0} onClick={exportBambu} title="이미지와 글자 포함 · 3MF 다운로드"><FileDown size={16}/> 3MF</button>
+        <button aria-label="STL 다운로드" className="top-btn export-shell" disabled={busy || cadPending || issues.length > 0} onClick={exportAll} title={issues.length ? '간섭 오류 해결 후 사용 가능' : '케이스만 · STL ZIP 다운로드'}>
           <Download size={17} /> {busy ? '생성 중...' : 'STL'}
         </button>
       </div>
@@ -1558,8 +1567,10 @@ export default function App() {
       <main className="workbench">
         <div className="design-summary">
           <span>부품 <b>{parts.length}</b> · PCB <b>{boards.length}</b></span>
-          <div role="status" className={issues.length ? 'check-warn' : 'check-ok'}>
+          <div role="status" className={issues.length || unchecked.length || cadPending ? 'check-warn' : 'check-ok'}>
             {issues.length ? <><AlertTriangle size={15} />간섭 {issues.length}건 · {issues[0].error}</> :
+              cadPending ? 'CAD 로딩 중 · 간섭 검사 대기' :
+              unchecked.length ? <span title={unchecked.map(p => COMPONENTS[p.type].label).join(', ')}>내부 3D 미검사 {unchecked.length}개 · 깊이 입력 또는 CAD 연결 필요</span> :
               <><CircleCheck size={15} />배치 검증 통과</>}
           </div>
         </div>
@@ -1613,8 +1624,8 @@ export default function App() {
           </button>
         </div>
         <section role="tabpanel" id="part-properties" aria-labelledby="part-tab" hidden={imageTab}>
-      {selectedBoard ? <PCBInspector board={selectedBoard} boards={boards} settings={settings} preset={preset} onUpdate={updateBoard} onDelete={removeBoard} issueCount={issues.length} /> :
-        <Inspector selected={selected} parts={parts} settings={settings} onUpdate={updatePart} onDuplicate={duplicatePart} onDelete={deletePart} issues={issues} cadAssets={cadAssets} onCatalogCad={onCatalogCad} onLocalCad={onLocalCad} onRemoveCad={onRemoveCad} onAdjustCad={onAdjustCad} cadLoading={cadLoading} cadErrors={cadErrors} />}
+      {selectedBoard ? <PCBInspector checkStatus={checkStatus} board={selectedBoard} pcbIssues={issues} settings={settings} preset={preset} onUpdate={updateBoard} onDelete={removeBoard} issueCount={issues.length} /> :
+        <Inspector checkStatus={checkStatus} selected={selected} parts={parts} settings={settings} onUpdate={updatePart} onDuplicate={duplicatePart} onDelete={deletePart} issues={issues} cadAssets={cadAssets} onCatalogCad={onCatalogCad} onLocalCad={onLocalCad} onRemoveCad={onRemoveCad} onAdjustCad={onAdjustCad} cadLoading={cadLoading} cadErrors={cadErrors} />}
         </section>
         <section id="artwork" role="tabpanel" aria-labelledby="image-tab" hidden={!imageTab} className="artwork-controls">
           <div className="editor-tools panel-images" role="group" aria-label="이미지 대상 판">

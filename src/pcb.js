@@ -1,3 +1,4 @@
+import { webLimits } from './fasteners.js';
 import { getPreset } from './presets.js';
 
 const min = (n,a,b) => Math.max(a,Math.min(b,n));
@@ -71,6 +72,7 @@ function distanceToRect(px,pz,b) {
 export function checkPCBLayout(boards, presetOrKey, settings, mounting) {
   const preset = typeof presetOrKey === 'string' ? getPreset(presetOrKey) : presetOrKey;
   const errors = [];
+  const { startX, startZ } = webLimits(preset, mounting);
   const bottomLimit = 1.7; // lid alignment tongues enter the box near the opening
   const topLimit = preset.h - settings.wall - 0.6;
   for (const board of boards) {
@@ -90,8 +92,17 @@ export function checkPCBLayout(boards, presetOrKey, settings, mounting) {
       }
     }
     if (tooClose) errors.push({ id: board.id, error: label + ': 라운드 내벽에서 최소 0.8 mm 떨어뜨려 주세요.' });
-    if (mounting.centers.some(([px,pz]) => distanceToRect(px,pz,board) < mounting.radius + PCB_GAP - 1e-3)) {
-      errors.push({ id: board.id, error: label + ': 코너 체결 기둥과 간섭합니다.' });
+    // Each web fills the corner outward from its inner edges. The rounded
+    // outer arc lies beyond the inner wall checked above.
+    const corners = mounting.centers.flatMap(([px, pz]) => {
+      const dx = Math.max(0, startX - Math.sign(px) * board.x - board.width / 2);
+      const dz = Math.max(0, startZ - Math.sign(pz) * board.z - board.length / 2);
+      const postGap = distanceToRect(px, pz, board) - mounting.radius;
+      if (Math.min(postGap, Math.hypot(dx, dz)) >= PCB_GAP - 1e-3) return [];
+      return [`X${px < 0 ? '−' : '+'}/Z${pz < 0 ? '−' : '+'}`];
+    });
+    if (corners.length) {
+      errors.push({ id: board.id, error: `${label}: 코너 체결 기둥·외벽 보강부(${corners.join(', ')})와 최소 ${PCB_GAP} mm 간격이 필요합니다.` });
     }
   }
   for (let i = 0; i < boards.length; i++) {
@@ -101,7 +112,7 @@ export function checkPCBLayout(boards, presetOrKey, settings, mounting) {
       const overlapX = Math.abs(a.x - b.x) < (a.width+b.width)/2 + PCB_GAP;
       const overlapZ = Math.abs(a.z - b.z) < (a.length+b.length)/2 + PCB_GAP;
       const overlapY = pcbSpan(a).low < pcbSpan(b).high + PCB_GAP && pcbSpan(b).low < pcbSpan(a).high + PCB_GAP;
-      if (overlapX && overlapZ && overlapY) errors.push({ id: b.id, error: (b.name || 'PCB') + ': 다른 기판과 겹칩니다.' });
+      if (overlapX && overlapZ && overlapY) errors.push({ id: b.id, relatedId: a.id, error: `${a.name || 'PCB'} ↔ ${b.name || 'PCB'}: 기판이 겹칩니다. 최소 ${PCB_GAP} mm 간격이 필요합니다.` });
     }
   }
   return errors;

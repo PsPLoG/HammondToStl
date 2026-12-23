@@ -12,12 +12,16 @@ export const COMPACT_SCREW = Object.freeze({
   pitch: 0.5,
 });
 
+// Shared dimensions of the portion above the lid mating plane.
+export const TAB_RISE = 1.6;
+export const TAB_SPAN = 10;
+
 export function getLidTabs({ w, l }, { wall }) {
   const width = 1.2;
   const inset = wall + 0.35 + width / 2;
   return [-1, 1].flatMap(sign => [
-    { x: sign * (w / 2 - inset), z: 0, width, length: 10 },
-    { x: 0, z: sign * (l / 2 - inset), width: 10, length: width },
+    { x: sign * (w / 2 - inset), z: 0, width, length: TAB_SPAN },
+    { x: 0, z: sign * (l / 2 - inset), width: TAB_SPAN, length: width },
   ]);
 }
 
@@ -75,6 +79,15 @@ export function interiorCompliance(preset, settings) {
 }
 
 
+// The four webs are symmetric. Use their inner edges for clearance checks
+// without building arc polygons for every candidate in a placement search.
+export function webLimits(preset, mounting) {
+  const [x, z] = mounting.centers[3];
+  const start = (center, span) => Math.min(center - mounting.radius * 0.78,
+    preset.code === 'custom' ? span / 2 - preset.radius - 0.1 : Infinity);
+  return { startX: start(x, preset.w), startZ: start(z, preset.l) };
+}
+
 // A solid corner fill, not two free-standing ribs.  Build a 2D polygon reaching
 // INTO the actual shell wall, while following the rounded outside profile.
 // This removes the 0.35mm air gap left by the old rectangular reinforcement.
@@ -94,8 +107,7 @@ export function getCornerWebs(preset, settings) {
     const sx = Math.sign(x), sz = Math.sign(z);
     // Large custom radii can put the whole boss inside the arc. Extend the
     // web to the tangent points so it still meets both straight walls.
-    const startX = Math.min(Math.abs(x) - mounting.radius * 0.78, preset.code === 'custom' ? cx - 0.1 : Infinity);
-    const startZ = Math.min(Math.abs(z) - mounting.radius * 0.78, preset.code === 'custom' ? cz - 0.1 : Infinity);
+    const { startX, startZ } = webLimits(preset, mounting);
     if (startX >= outerX || startZ >= outerZAtX(outerX)) {
       throw new Error('Corner fill cannot fit this enclosure');
     }

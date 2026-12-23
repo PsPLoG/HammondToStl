@@ -46,3 +46,21 @@ test('PCB component and solder envelopes survive import and affect stacking', ()
   assert.equal(checkPCBLayout([a,{...b,solderHeight:4}],preset,settings,mounting).length,1);
   assert.equal(checkPCBLayout([{...populated,bottomY:2}],preset,settings,mounting).length,1);
 });
+
+test('PCB clearance includes the inner corner of each wall reinforcement beyond the round post', () => {
+  for (const closure of ['screw', 'magnet']) {
+    const options = { ...settings, closure };
+    const layout = getFastenerLayout(preset, options);
+    for (const [x, z] of layout.centers) {
+      const atGap = gap => {
+        const inset = layout.radius * 0.78 + gap / Math.SQRT2;
+        assert.ok(Math.SQRT2 * inset > layout.radius + 0.8);
+        const board = { ...makePCB(preset, options), width: 8, length: 8,
+          x: x - Math.sign(x) * (4 + inset), z: z - Math.sign(z) * (4 + inset) };
+        return checkPCBLayout([board], preset, options, layout);
+      };
+      assert.ok(atGap(0.6).some(issue => issue.error.includes('보강부')));
+      assert.deepEqual(atGap(0.8), []);
+    }
+  }
+});

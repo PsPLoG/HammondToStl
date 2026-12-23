@@ -53,13 +53,14 @@ function PedalCircuit({ board }) {
   </group>;
 }
 
-export default function PCBModel({ board, selected, onSelect }) {
+export default function PCBModel({ board, selected, invalid, onSelect }) {
   const { width, length, thickness, componentHeight, solderHeight } = board;
   return <group name={`pcb:${board.id}`} position={[board.x,board.bottomY,board.z]}
     onClick={event => { event.stopPropagation(); onSelect(board.id); }}>
     <mesh position={[0,thickness/2,0]}>
       <boxGeometry args={[width,thickness,length]}/>
-      {board.kind === 'perf' ? <PerfBoard board={board} selected={selected}/> :
+      {invalid ? <meshStandardMaterial color="#ed233b" emissive="#680817"/> :
+        board.kind === 'perf' ? <PerfBoard board={board} selected={selected}/> :
         <meshStandardMaterial color={selected ? '#55c99a' : '#167754'}/>}
     </mesh>
     {board.kind === 'pedal' && componentHeight > 0 && <PedalCircuit board={board}/>}

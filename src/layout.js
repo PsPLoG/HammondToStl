@@ -1,6 +1,6 @@
 import { getPreset } from './presets.js';
 import { clearanceDiameter, panelBody } from './hardwarePresets.js';
-import { getFastenerLayout, getLidTabs, interiorCompliance, outlineClearance } from './fasteners.js';
+import { webLimits, TAB_RISE, TAB_SPAN, getFastenerLayout, getLidTabs, interiorCompliance, outlineClearance } from './fasteners.js';
 
 export const mm = value => `${Number(value).toFixed(1)} mm`;
 export const round1 = n => Math.round(n * 10) / 10;
@@ -54,6 +54,27 @@ export function issueForPart(part, parts, settings) {
   if (d.width / 2 - Math.abs(part.u) - r < edge - 0.01 || d.height / 2 - Math.abs(part.v) - r < edge - 0.01) {
     return `벽과 ${mm(edge)} 이상 떨어뜨려 주세요.`;
   }
+  const preset = getPreset(settings);
+  const mounting = getFastenerLayout(preset, settings);
+  const { startX, startZ } = webLimits(preset, mounting);
+  const holeRadius = part.hole / 2;
+  if (part.face === 'top') {
+    if (outlineClearance(preset, part.u, part.v) < settings.wall + holeRadius - .01 ||
+        mounting.centers.some(([x,z]) => Math.hypot(part.u - x, part.v - z) < mounting.radius + holeRadius - .01) ||
+        Math.hypot(Math.max(0, startX - Math.abs(part.u)),
+          Math.max(0, startZ - Math.abs(part.v))) < holeRadius - .01) {
+      return '홀이 내벽 또는 코너 체결부를 침범합니다.';
+    }
+  } else {
+    const side = part.face === 'left' || part.face === 'right';
+    const limit = Math.min(side ? startZ : startX,
+      Math.abs(mounting.centers[0][side ? 1 : 0]) - mounting.radius);
+    if (Math.abs(part.u) + holeRadius > limit + .01) return '측면 홀이 코너 기둥 또는 외벽 보강부와 겹칩니다.';
+    const y = preset.h / 2 - part.v;
+    if (y + holeRadius > preset.h - settings.wall + .01) return '측면 홀이 상판과 겹칩니다.';
+    if (Math.hypot(Math.max(0, Math.abs(part.u) - TAB_SPAN / 2), Math.max(0, y - TAB_RISE)) < holeRadius - .01)
+      return '측면 홀이 하판 정렬 탭과 겹칩니다.';
+  }
   // The top's rounded X/Z corners also need clearance; checking the four
   // bounding-box edges alone would miss a circle that clips a corner arc.
   if (part.face === 'top') {
@@ -64,9 +85,8 @@ export function issueForPart(part, parts, settings) {
       return `라운드 모서리와 ${mm(edge)} 이상 떨어뜨려 주세요.`;
     }
     if (settings.mountingPanel === 'lid') {
-      const preset = getPreset(settings);
       const z = -part.v;
-      const { centers, radius } = getFastenerLayout(preset, settings);
+      const { centers, radius } = mounting;
       const holeClearance = part.hole / 2 + 0.4;
       if (outlineClearance(preset, part.u, z) < settings.wall + holeClearance ||
           centers.some(([x, cz]) => Math.hypot(part.u - x, z - cz) < radius + r) ||
@@ -79,14 +99,15 @@ export function issueForPart(part, parts, settings) {
   }
   const body = panelBody(part);
   if (body) {
-    const preset = getPreset(settings);
     const corners = [[body.left, body.top], [body.right, body.top],
       [body.right, body.bottom], [body.left, body.bottom]];
     if (corners.some(([u, v]) => outlineClearance(preset, u, v) < settings.wall + 2 - 0.01)) {
       return '내부 부품 몸체와 내벽 사이에 2.0 mm 이상 필요합니다.';
     }
-    const { centers, radius } = getFastenerLayout(preset, settings);
-    if (centers.some(([u, v]) => Math.hypot(
+    const { centers, radius } = mounting;
+    const reachesWeb = Math.max(-body.left, body.right) > startX + .01 &&
+      Math.max(-body.top, body.bottom) > startZ + .01;
+    if (reachesWeb || centers.some(([u, v]) => Math.hypot(
       Math.max(body.left - u, u - body.right, 0),
       Math.max(body.top - v, v - body.bottom, 0),
     ) < radius - 0.01)) return '내부 부품 몸체가 케이스 체결부와 겹칩니다.';
@@ -203,10 +224,10 @@ export function distribute(parts, face, axis, settings, checkPosition = () => tr
   return { parts: arranged, gap: round1(gap) };
 }
 
-export function findOpenSpot(newPart, parts, settings) {
+export function findOpenSpot(newPart, parts, settings, checkPosition = () => true) {
   const d = faceSize(settings, newPart.face);
   const origin = safePosition(newPart, settings);
-  const fits = p => !issueForPart(p, parts, settings);
+  const fits = p => !issueForPart(p, parts, settings) && checkPosition(p);
   if (fits(origin)) return origin;
   // Search outwards from the requested point, which may be a duplication offset.
   for (let radius = 2; radius <= Math.hypot(d.width, d.height); radius += 2) {
