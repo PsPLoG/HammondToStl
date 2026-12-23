@@ -1,5 +1,5 @@
 import NetViewport from './NetViewport.jsx';
-import { moveSelection } from './netEditing.js';
+import { moveSelection, wallAtPointer, pairedJack, mirrorJack, linkJacks, syncMovedJacks } from './netEditing.js';
 import { randomComponents, tallest } from './pcbComponents.js';
 import { useDesignHistory } from './useDesignHistory.js';
 import { netMatrix, netDelta, flipWallPart } from './faceNet.js';
@@ -16,7 +16,7 @@ import * as THREE from 'three';
 import {
   Box, BoxSelect, Check, ChevronDown, CircleHelp, Copy, Download, Eye, EyeOff,
   FileDown, FileJson, Grip, ImagePlus, Info, Layers3, Magnet, Maximize2, Minus, MousePointer2,
-  MoveHorizontal, MoveVertical, Plus, Shuffle, RotateCcw, Undo2, Redo2, Save, Trash2, Upload,
+  MoveHorizontal, MoveVertical, Plus, FlipVertical2, Shuffle, RotateCcw, Undo2, Redo2, Save, Trash2, Upload,
   WandSparkles, X, AlertTriangle, Crosshair, Ruler, CircleDot, CircleCheck,
 } from 'lucide-react';
 import { COMPONENTS, DEFAULT_PARTS, DEFAULT_SETTINGS, ENCLOSURES, CUSTOM_LIMITS, customDimensions, FACES, getPreset, newPartDefaults } from './presets.js';
@@ -26,7 +26,7 @@ import {
 } from './layout.js';
 import { buildShell, buildLid, buildArtwork, modelToSTL, export3MF, downloadBlob, FASTENER_SPEC, makeCornerWebGeometry } from './geometry.js';
 import { getFastenerLayout, getCornerWebs, interiorCompliance } from './fasteners.js';
-import { makePCB, sanitizePCB, movePCB, checkPCBLayout } from './pcb.js';
+import { pcbSpan, makePCB, sanitizePCB, movePCB, checkPCBLayout } from './pcb.js';
 import BoardKnobPicker from './BoardKnobPicker.jsx';
 import { knobPresetOptions } from './knobPresets.js';
 import {
@@ -93,9 +93,13 @@ function sanitizeProject(json) {
     const keepout = clamp(Number(x.keepout) || dimensions.keepout, hole, 45);
     const knobDiameter = spec?.knobs?.includes(x.knobDiameter) ? x.knobDiameter : undefined;
     const potAngle = x.type === 'potentiometer' && [0, 90, 180, 270].includes(x.potAngle) ? x.potAngle : undefined;
-    return { id, ...(Number(x.insideDepth) > 0 && { insideDepth: clamp(Number(x.insideDepth), 0, 999) }), ...(x.type === "potentiometer" && x.caption && { caption: knobText(x) }), type: x.type, hardwareVariant, knobDiameter, potAngle, jackType, jackRole, face: x.face,
+    return { id, ...(jackType && typeof x.mirrorId === 'string' && { mirrorId: x.mirrorId }),
+      ...(Number(x.insideDepth) > 0 && { insideDepth: clamp(Number(x.insideDepth), 0, 999) }), ...(x.type === "potentiometer" && x.caption && { caption: knobText(x) }), type: x.type, hardwareVariant, knobDiameter, potAngle, jackType, jackRole, face: x.face,
       u: Number.isFinite(Number(x.u)) ? Number(x.u) : 0, v: Number.isFinite(Number(x.v)) ? Number(x.v) : 0, hole, keepout };
   });
+  for (const part of p) {
+    if (part.mirrorId && !pairedJack(p, part)) delete part.mirrorId;
+  }
   const boardPreset = getPreset(s);
   const usedBoards = new Set(used);
   const boards = (Array.isArray(json.boards) ? json.boards : []).filter(Boolean).slice(0, 10).map(raw => {
@@ -196,7 +200,8 @@ function Drawing({ unfolded, onFace, graphics, editing, onArtworkSelect, onArtwo
   const height = l + 2*h + 32;
   return <NetViewport key={[w,l,h,main].join('-')} bounds={[-w/2-h-16,-height/2,width,height]}
     preset={preset} panel={main} parts={props.parts} ids={props.selectedIds} select={props.selectGroup}
-    editing={editing} onFace={onFace}>
+    editing={editing} onFace={onFace} board={props.boards.find(b => b.id === props.selectedBoardId)}
+    onBoardMove={props.onBoardMove}>
       {FACES.map(({id}) => {
         const matrix = netMatrix(id, preset, settings.mountingPanel);
         const [a,b,c,d,x,y] = matrix;
@@ -273,13 +278,15 @@ function FaceDiagram({ selectedIds, selectGroup, moveGroup, net, reversePanel, a
   const startDrag = (e, part) => {
     if (e.button !== 0 || dragging.current) return;
     e.preventDefault(); e.stopPropagation();
+    svgRef.current?.focus({ preventScroll: true });
     const multi = net && !reversePanel && (e.shiftKey || e.ctrlKey || e.metaKey);
     const included = selectedIds.includes(part.id);
     if (multi) {
       selectGroup(included ? selectedIds.filter(id => id !== part.id) : [...selectedIds, part.id]);
       return;
     }
-    const group = net && included && selectedIds.length > 1;
+    const pairOnly = selectedIds.length === 2 && selectedIds.includes(pairedJack(parts, part)?.id);
+    const group = net && included && selectedIds.length > 1 && !pairOnly;
     if (!group) onSelect(part.id);
     const raw = toLocal(e);
     dragging.current = { kind: 'part', group: group ? { parts, raw, ids:selectedIds } : null, pointerId: e.pointerId, id: part.id, offU: part.u - raw.u, offV: part.v - raw.v };
@@ -290,7 +297,8 @@ function FaceDiagram({ selectedIds, selectGroup, moveGroup, net, reversePanel, a
     e.preventDefault(); e.stopPropagation();
     onBoardSelect(board.id);
     const raw = toLocal(e);
-    dragging.current = { kind: 'board', pointerId: e.pointerId, id: board.id, offU: board.x - raw.u, offV: board.z - raw.v * depthDirection };
+    dragging.current = { kind: face === 'top' ? 'board' : 'boardHeight',
+      startV: raw.v, startY: board.bottomY, pointerId: e.pointerId, id: board.id, offU: board.x - raw.u, offV: board.z - raw.v * depthDirection };
     svgRef.current?.setPointerCapture(e.pointerId);
   };
   const startArtworkDrag = (e, resize = false) => {
@@ -322,6 +330,10 @@ function FaceDiagram({ selectedIds, selectGroup, moveGroup, net, reversePanel, a
       setArtworkDrag(drag.latest);
       return;
     }
+    if (drag.kind === 'boardHeight') {
+      onBoardMove(drag.id, { bottomY: round1(clamp(drag.startY + drag.startV - p.v, 0, preset.h)) });
+      return;
+    }
     if (drag.kind === 'board') {
       const board = boards.find(b => b.id === drag.id);
       if (!board) return;
@@ -338,9 +350,15 @@ function FaceDiagram({ selectedIds, selectGroup, moveGroup, net, reversePanel, a
     }
     const target = parts.find(x => x.id === drag.id);
     if (!target) return;
-    const moved = moveWithSnap(target, p.u + drag.offU, p.v + drag.offV, parts, settings, e.shiftKey);
-    setSnaps({ u: moved.snappedU, v: moved.snappedV });
-    onMove(drag.id, { u: moved.u, v: moved.v });
+    const hit = net && face !== 'top' ? wallAtPointer(face, p, preset, settings.mountingPanel) : { face, ...p };
+    if (!hit) return;
+    const same = hit.face === face;
+    const partner = pairedJack(parts, target);
+    const moved = moveWithSnap({ ...target, face: hit.face },
+      hit.u + (same ? drag.offU : 0), hit.v + (same ? drag.offV : 0),
+      partner ? parts.filter(other => other !== partner) : parts, settings, e.shiftKey);
+    setSnaps(same ? { u: moved.snappedU, v: moved.snappedV } : null);
+    onMove(drag.id, { face: hit.face, u: moved.u, v: moved.v });
   };
   const endDrag = event => {
     if (event.type === 'lostpointercapture' && event.target !== event.currentTarget) return;
@@ -376,7 +394,7 @@ function FaceDiagram({ selectedIds, selectGroup, moveGroup, net, reversePanel, a
   const textSize = clamp(Math.min(d.width, d.height) * 0.105, 2.9, 4.2);
   const r = focused ? clearanceDiameter(focused) / 2 : 0;
   const diagram = (
-      <svg ref={svgRef} className={net ? 'net-face' : 'face-svg'}
+      <svg ref={svgRef} tabIndex={-1} className={net ? 'net-face' : 'face-svg'}
         {...(net ? { x:-d.width/2, y:-d.height/2, width:d.width, height:d.height } : {})}
         viewBox={(net ? [-d.width/2,-d.height/2,d.width,d.height] : vb).join(' ')} preserveAspectRatio="xMidYMid meet"
         aria-label={`${faceLabel(face, settings)} ${reversePanel ? "이미지" : "부품 위치"} 편집기`}
@@ -422,8 +440,8 @@ function FaceDiagram({ selectedIds, selectGroup, moveGroup, net, reversePanel, a
                 stroke={invalid ? '#ed233b' : selectedBoardId === board.id ? '#16885b' : '#50a486'}
                 strokeWidth={selectedBoardId === board.id ? .8 : .42}
                 strokeDasharray={selectedBoardId === board.id ? '0' : '2 1.5'} />
-              <text x={shown.u} y={shown.v} textAnchor="middle" fontSize="3.2" fill="#1e8062" fontWeight="800" pointerEvents="none">{board.name}</text>
-              <text x={shown.u} y={shown.v + 4} textAnchor="middle" fontSize="2.3" fill="#1e8062" pointerEvents="none">{board.width.toFixed(0)} × {board.length.toFixed(0)} mm</text>
+              <text x={shown.u} y={shown.v - (net && selectedBoardId === board.id ? 6 : 0)} textAnchor="middle" fontSize="3.2" fill="#1e8062" fontWeight="800" pointerEvents="none">{board.name}{board.flipped ? ' ↓' : ''}</text>
+              <text x={shown.u} y={shown.v + (net && selectedBoardId === board.id ? 8 : 4)} textAnchor="middle" fontSize="2.3" fill="#1e8062" pointerEvents="none">{board.width.toFixed(0)} × {board.length.toFixed(0)} mm</text>
             </g>;
           })}
           {fasteners?.centers.map(([x,z], i) => {
@@ -484,6 +502,30 @@ function FaceDiagram({ selectedIds, selectGroup, moveGroup, net, reversePanel, a
           {overlaps.filter(overlap => overlap.part.face === face).map(({ id, points }) =>
             <polygon key={id} aria-label="겹친 홀 영역" points={points.map(point => point.join(',')).join(' ')}
               fill="#ed233b" pointerEvents="none" />)}
+          {net && !reversePanel && boards.filter(b => b.id === selectedBoardId).map(board => {
+            const side = face === 'left' || face === 'right';
+            const u = side ? board.z : board.x;
+            const span = side ? board.length : board.width;
+            const v = preset.h / 2 - board.bottomY - board.thickness / 2;
+            const plan = face === 'top';
+            const cursor = plan ? 'move' : side ? 'ew-resize' : 'ns-resize';
+            return <g key={board.id} className="pcb-handle" style={{cursor}}
+              transform={`translate(${plan ? board.x : u} ${plan ? board.z * depthDirection : v})`}
+              onPointerDown={e => startBoardDrag(e, board)}
+              aria-label={plan ? '기판 평면 이동' : faceLabel(face, settings) + ' 기판 높이 조절'}>
+              <title>{plan ? '드래그로 기판 위치 이동' : '드래그로 하판 기준 높이 조절'}</title>
+              {!plan && <>
+                <rect x={-span/2} y={-board.thickness/2} width={span} height={board.thickness}
+                  fill="#208967" stroke="#064d40" strokeWidth=".3" pointerEvents="none" />
+                <rect x={-span/2} y="-2" width={span} height="4" fill="transparent"/>
+              </>}
+              <circle r="4.8" fill="#116b59" stroke="#fff" strokeWidth=".55"/>
+              <path d="M0 -3V3 M-1.4 -1.6L0 -3L1.4 -1.6 M-1.4 1.6L0 3L1.4 1.6"
+                fill="none" stroke="white" strokeWidth=".65" pointerEvents="none"/>
+              {plan && <path d="M-3 0H3 M-1.6 -1.4L-3 0L-1.6 1.4 M1.6 -1.4L3 0L1.6 1.4"
+                fill="none" stroke="white" strokeWidth=".65" pointerEvents="none"/>}
+            </g>;
+          })}
         </g>
         {face === 'top' && shownArtwork && <g ref={artworkMoveRef} className="artwork-move-handle"
           role="button" tabIndex={0} aria-label="가공 이미지 위치 이동"
@@ -934,10 +976,14 @@ function TopMenu({ onImage, settings, setSettings, face, parts, onAdd, boards, c
   </nav>;
 }
 
-function Inspector({ checkStatus, selected, parts, settings, onUpdate, onDuplicate, onDelete, issues, cadAssets, onCatalogCad, onLocalCad, onRemoveCad, onAdjustCad, cadLoading, cadErrors }) {
+function Inspector({ onPair, checkStatus, selected, parts, settings, onUpdate, onDuplicate, onDelete, issues, cadAssets, onCatalogCad, onLocalCad, onRemoveCad, onAdjustCad, cadLoading, cadErrors }) {
   const selectedPreset = getPreset(settings);
   const d = selected ? faceScreenClearances(selected, faceSize(settings, selected.face)) : null;
   const next = selected ? nearestNeighbor(selected, parts) : null;
+  const partner = pairedJack(parts, selected);
+  const candidates = selected?.type === 'audioJack' ? parts.filter(p =>
+    p.type === 'audioJack' && p.id !== selected.id && (!pairedJack(parts, p) || p === partner)) : [];
+  const defaultPartner = candidates.find(p => p.jackRole && p.jackRole !== selected?.jackRole) ?? candidates[0];
   const selectedIssues = issues.filter(issue => issue.id === selected?.id);
   const issueCount = issues.length;
   const spec = selected && hardwarePreset(selected);
@@ -956,6 +1002,18 @@ function Inspector({ checkStatus, selected, parts, settings, onUpdate, onDuplica
       {selected.type === 'potentiometer' && selected.face === 'top' &&
         <CaptionEditor key={selected.id} part={selected} onUpdate={onUpdate} maxDepth={maxInlay(settings)} />}
       {selected.type === 'audioJack' && <div className="inspector-section"><h4><Box size={15} /> 인풋/아웃풋 잭 타입</h4>
+        <label className="jack-mirror">
+          <input type="checkbox" checked={!!partner} disabled={!candidates.length}
+            onChange={e => onPair(selected.id, e.target.checked ? defaultPartner.id : null)} />
+          IN/OUT 좌우 대칭 이동
+        </label>
+        {candidates.length > 1 && <select className="cad-select" aria-label="대칭 이동할 잭" value={partner?.id ?? ''}
+          onChange={e => onPair(selected.id, e.target.value || null)}>
+          <option value="">대칭 이동 끄기</option>
+          {candidates.map(p => <option key={p.id} value={p.id}>{componentCode(p)} · {faceLabel(p.face,settings)} ({p.u}, {p.v})</option>)}
+        </select>}
+        <p className="micro-help">{!candidates.length ? '연결할 오디오 잭을 추가하세요.' :
+          '선택한 잭을 기준으로 좌우 벽은 같은 위치에, 전면·후면은 같은 면의 좌우 대칭 위치에 맞춥니다.'}</p>
         <select className="cad-select" value={jackVariant(selected).id} onChange={event => { onUpdate(selected.id, setJackVariant({ ...selected, insideDepth: undefined }, event.target.value)); onRemoveCad(selected.id); }}>
           {Object.values(JACK_VARIANTS).map(variant => <option key={variant.id} value={variant.id}>{variant.label}</option>)}
         </select>
@@ -1042,7 +1100,7 @@ function Inspector({ checkStatus, selected, parts, settings, onUpdate, onDuplica
 function PCBInspector({ checkStatus, board, pcbIssues, preset, settings, onUpdate, onDelete, issueCount }) {
   const components = board.kind === 'random' ? randomComponents(board) : [];
   const peak = tallest(components);
-  const high = board.bottomY + board.thickness + (peak?.height ?? 0);
+  const { low, high } = pcbSpan(board);
   const clearance = preset.h - settings.wall - high;
   const shuffle = () => onUpdate(board.id, {
     kind: 'random', seed: Math.floor(Math.random() * 4294967296), componentHeight: 0,
@@ -1065,20 +1123,26 @@ function PCBInspector({ checkStatus, board, pcbIssues, preset, settings, onUpdat
             <option value="random">랜덤 부품 기판</option>
           </select>
         </label>
+        <button type="button" className="pcb-random" aria-pressed={!!board.flipped}
+          onClick={() => onUpdate(board.id, { flipped: !board.flipped })}>
+          <FlipVertical2 size={15}/>PCB 뒤집기 · 부품면 {board.flipped ? '아래 ↓' : '위 ↑'}
+        </button>
         <button type="button" className="pcb-random" onClick={shuffle}>
           <Shuffle size={15}/>{peak ? '부품 다시 배치' : '부품 랜덤 배치'}
         </button>
-        {peak && <div className="pcb-heights" aria-live="polite">
-          <span>{components.length}개 중 최고 · {peak.name}</span><strong>{peak.height.toFixed(1)} mm</strong>
+        <div className="pcb-heights" aria-live="polite">
+          {peak && <><span>{components.length}개 중 최대 돌출 · {peak.name}</span><strong>{peak.height.toFixed(1)} mm</strong></>}
           <span>하판 접합면 기준 최고점</span><b>{high.toFixed(1)} mm</b>
           <span>{clearance < 0 ? '상판 초과' : '상판까지 여유'}</span>
-          <b className={clearance < 0.6 ? 'danger' : ''}>{Math.abs(clearance).toFixed(1)} mm</b>
-        </div>}
-        <div className="two-fields">
-          {!peak && <NumberField label="위쪽 부품 높이" value={board.componentHeight} min={0} max={100} onCommit={componentHeight => onUpdate(board.id,{componentHeight})} />}
-          <NumberField label="아래쪽 납땜" value={board.solderHeight} min={0} max={20} onCommit={solderHeight => onUpdate(board.id,{solderHeight})} />
+          <b className={clearance < 0.6 - 1e-3 ? 'danger' : ''}>{Math.abs(clearance).toFixed(1)} mm</b>
+          <span>{low < 0 ? '하판 초과' : '하판까지 여유'}</span>
+          <b className={low < 1.7 - 1e-3 ? 'danger' : ''}>{Math.abs(low).toFixed(1)} mm</b>
         </div>
-        <p className="micro-help">{peak ? '예시 치수입니다. 최고 높이는 기판 윗면 기준이며 부품별 외곽 치수로 간섭을 검사합니다. 기판 크기를 바꾸면 배치가 달라집니다.' : '부품 배치는 예시입니다. 간섭 검사는 기판 전체 면적에 돌출 높이를 적용합니다. 모델을 바꾸면 높이가 초기화됩니다.'}</p>
+        <div className="two-fields">
+          {!peak && <NumberField label={board.flipped ? '아래쪽 부품 높이' : '위쪽 부품 높이'} value={board.componentHeight} min={0} max={100} onCommit={componentHeight => onUpdate(board.id,{componentHeight})} />}
+          <NumberField label={board.flipped ? '위쪽 납땜' : '아래쪽 납땜'} value={board.solderHeight} min={0} max={20} onCommit={solderHeight => onUpdate(board.id,{solderHeight})} />
+        </div>
+        <p className="micro-help">{peak ? '예시 치수입니다. 돌출 높이는 부품면 기준이며 부품별 외곽 치수로 간섭을 검사합니다. 기판 크기를 바꾸면 배치가 달라집니다.' : '부품 배치는 예시입니다. 간섭 검사는 기판 전체 면적에 돌출 높이를 적용합니다. 모델을 바꾸면 높이가 초기화됩니다.'}</p>
       </div>
       <div className="inspector-section"><h4><Ruler size={15} /> 실물 기판 크기</h4><div className="two-fields">
         <NumberField label="너비 X" value={board.width} min={8} max={Math.max(8,preset.w-2*settings.wall-1.6)} onCommit={width => onUpdate(board.id,{width})} />
@@ -1092,7 +1156,7 @@ function PCBInspector({ checkStatus, board, pcbIssues, preset, settings, onUpdat
       </div><p className="micro-help">하판 접합면 Y=0 기준, 상판 내부 천장 Y={(preset.h-settings.wall).toFixed(1)} mm</p></div>
       {boardIssues.length ? boardIssues.map(({ error }, index) => <div key={index} className="inspector-alert"><AlertTriangle size={15} /><span>{error}</span></div>) :
         <div className="inspector-ok"><CircleCheck size={15} /><span>내벽·기둥·다른 PCB와의 기본 간섭 검사 통과</span></div>}
-      <p className="micro-help">선택한 판의 2D 도면에서 PCB 영역을 드래그할 수 있습니다.</p>
+      <p className="micro-help">전개도 중앙의 십자 손잡이로 기판을 이동하고, 벽면의 화살표를 드래그해 높이를 조절하세요.</p>
       <div className="inspect-actions"><button className="delete" onClick={() => onDelete(board.id)}><Trash2 size={15} /> PCB 삭제</button></div>
     </div>
     <div className="inspector-bottom"><div className="inspector-bottom-top"><span>LAYOUT CHECK</span><strong>{issueCount === 0 ? checkStatus : issueCount + ' ISSUES'}</strong></div><p>STL 출력에는 기판을 포함하지 않습니다.</p></div>
@@ -1177,7 +1241,7 @@ export default function App() {
     setSelectedBoardId(null);
     if (ids.length) setImageTab(false);
   };
-  const moveGroup = (base, ids, dx, dy) => setParts(moveSelection(base, ids, settings, dx, dy));
+  const moveGroup = (base, ids, dx, dy) => setParts(syncMovedJacks(moveSelection(base, ids, settings, dx, dy), ids));
   const [notification, setNotification] = useState(null);
   const [busy, setBusy] = useState(false);
   const fileRef = useRef(null);
@@ -1436,9 +1500,18 @@ export default function App() {
       (collisionPreview?.key === overlapKey && collisionPreview?.error),
   };
 
-  const updatePart = (id, patch) => setParts(list => list.map(p => p.id === id ? { ...p, ...patch } : p));
+  const updatePart = (id, patch) => {
+    if (patch.face) setActiveFace(patch.face);
+    setParts(list => {
+      const next = list.map(p => p.id === id ? { ...p, ...patch } : p);
+      return 'u' in patch || 'v' in patch || 'face' in patch ? mirrorJack(next, id) : next;
+    });
+  };
   const updateBoard = (id, patch) => setBoards(list => list.map(b => b.id === id ? { ...b, ...patch } : b));
-  const dragBoard = (id, patch) => setBoards(list => list.map(b => b.id === id ? movePCB({...b, ...patch}, patch.x ?? b.x, patch.z ?? b.z, preset, settings) : b));
+  const dragBoard = (id, patch) => {
+    if (patch.bottomY !== undefined) return updateBoard(id, patch);
+    setBoards(list => list.map(b => b.id === id ? movePCB(b, patch.x ?? b.x, patch.z ?? b.z, preset, settings) : b));
+  };
   const addBoard = () => {
     if (boards.length >= 10) { notify('PCB는 최대 10장까지 추가할 수 있습니다.', 'error'); return; }
     const next = makePCB(preset, settings, boards.length, idGen());
@@ -1485,20 +1558,21 @@ export default function App() {
   };
   const deletePart = (id) => {
     onRemoveCad(id);
-    setParts(list => list.filter(p => p.id !== id));
+    setParts(list => list.filter(p => p.id !== id).map(p => p.mirrorId === id ? { ...p, mirrorId: undefined } : p));
     setSelectedId(null);
     notify('부품이 삭제되었습니다.');
   };
   const deleteGroup = () => {
     selectedIds.forEach(onRemoveCad);
-    setParts(list => list.filter(p => !selectedIds.includes(p.id)));
+    setParts(list => list.filter(p => !selectedIds.includes(p.id))
+      .map(p => selectedIds.includes(p.mirrorId) ? { ...p, mirrorId: undefined } : p));
     selectGroup([]);
     notify(`부품 ${selectedIds.length}개를 삭제했습니다.`);
   };
   const duplicatePart = (id) => {
     const original = parts.find(p => p.id === id);
     if (!original) return;
-    const dup = findOpenSpot({ ...original, id: idGen(), u: original.u + clearanceDiameter(original), v: original.v + 10 }, parts, settings,
+    const dup = findOpenSpot({ ...original, mirrorId: undefined, id: idGen(), u: original.u + clearanceDiameter(original), v: original.v + 10 }, parts, settings,
       makeHardwarePlacementCheck(parts, boards, preset, settings, cadAssets, () => false));
     if (!dup) { notify('이 면에 부품을 복제할 여유 공간이 없습니다.', 'error'); return; }
     setParts(list => [...list, dup]);
@@ -1518,7 +1592,8 @@ export default function App() {
     if (unfolded && ['left','right'].includes(face)) axis = axis === 'u' ? 'v' : 'u';
     const result = distribute(parts, face, axis, settings, fitsHardware, selection);
     if (result.error) { notify(result.error, 'error'); return; }
-    setParts(result.parts);
+    const movedIds = result.parts.filter(p => p.face === face && (!selection || selection.includes(p.id))).map(p => p.id);
+    setParts(syncMovedJacks(result.parts, movedIds));
     notify(`${faceLabel(face, settings)} · ${screenAxis === 'u' ? '가로' : '세로'} 균등 간격 ${mm(result.gap)}`);
   };
   const projectJson = () => JSON.stringify({ format: 'pedalform-enclosure', version: 5, settings, parts, boards, artworks }, null, 2);
@@ -1759,7 +1834,7 @@ export default function App() {
             <button className="delete" onClick={deleteGroup}><Trash2 size={15}/>선택 삭제</button></div>
         </div>
       </div> : selectedBoard ? <PCBInspector checkStatus={checkStatus} board={selectedBoard} pcbIssues={issues} settings={settings} preset={preset} onUpdate={updateBoard} onDelete={removeBoard} issueCount={issues.length} /> :
-        <Inspector checkStatus={checkStatus} selected={selected} parts={parts} settings={settings} onUpdate={updatePart} onDuplicate={duplicatePart} onDelete={deletePart} issues={issues} cadAssets={cadAssets} onCatalogCad={onCatalogCad} onLocalCad={onLocalCad} onRemoveCad={onRemoveCad} onAdjustCad={onAdjustCad} cadLoading={cadLoading} cadErrors={cadErrors} />}
+        <Inspector onPair={(id, other) => setParts(list => linkJacks(list, id, other))} checkStatus={checkStatus} selected={selected} parts={parts} settings={settings} onUpdate={updatePart} onDuplicate={duplicatePart} onDelete={deletePart} issues={issues} cadAssets={cadAssets} onCatalogCad={onCatalogCad} onLocalCad={onLocalCad} onRemoveCad={onRemoveCad} onAdjustCad={onAdjustCad} cadLoading={cadLoading} cadErrors={cadErrors} />}
         </section>
         <section id="artwork" role="tabpanel" aria-labelledby="image-tab" hidden={!imageTab} className="artwork-controls">
           <div className="editor-tools panel-images" role="group" aria-label="이미지 대상 판">

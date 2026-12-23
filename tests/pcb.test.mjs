@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ENCLOSURES, DEFAULT_SETTINGS } from '../src/presets.js';
 import { getFastenerLayout } from '../src/fasteners.js';
-import { pcbSpan, makePCB, movePCB, sanitizePCB, checkPCBLayout } from '../src/pcb.js';
+import { pcbVolumes, pcbSpan, makePCB, movePCB, sanitizePCB, checkPCBLayout } from '../src/pcb.js';
 const settings = {...DEFAULT_SETTINGS};
 const preset = ENCLOSURES['1590B'];
 const mounting = getFastenerLayout(preset,settings);
@@ -96,4 +96,29 @@ test('random PCB height and stacking checks follow the tallest package footprint
   assert.ok(!collides({ ...b, x: -Math.sign(peak.x)*15, z: -Math.sign(peak.z)*25 }));
   assert.ok(checkPCBLayout([{ ...a, bottomY: preset.h - settings.wall - peak.height }], preset, settings, mounting)
     .some(issue => issue.error.includes('높이')));
+});
+
+test('PCB flip swaps component and solder clearance and persists on import', () => {
+  const base = { ...makePCB(preset,settings), bottomY: 9, componentHeight: 8, solderHeight: 1 };
+  const flipped = sanitizePCB({ ...base, flipped: true }, preset, settings);
+  assert.deepEqual(pcbSpan(base), { low: 8, high: 18.6 });
+  assert.deepEqual(pcbSpan(flipped), { low: 1, high: 11.6 });
+  assert.ok(checkPCBLayout([flipped], preset, settings, mounting).some(i => i.error.includes('높이')));
+  assert.equal(sanitizePCB({ ...base, flipped: undefined }, preset, settings).flipped, false);
+  assert.deepEqual(pcbVolumes({ ...flipped, flipped: false }), pcbVolumes(base));
+});
+
+test('flipped random parts mirror Z around the board and extend below its substrate', () => {
+  const base = { ...makePCB(preset,settings), kind:'random', seed:17, bottomY:20, z:7, solderHeight:1 };
+  const flipped = { ...base, flipped:true };
+  const [substrate, ...parts] = pcbVolumes(flipped);
+  assert.equal(substrate.low, base.bottomY);
+  assert.equal(substrate.high, base.bottomY + base.thickness + 1);
+  randomComponents(base).forEach((p,i) => {
+    assert.equal(parts[i].z, base.z - p.z);
+    assert.equal(parts[i].x, base.x + p.x);
+    assert.equal(parts[i].high, base.bottomY);
+    assert.equal(parts[i].low, base.bottomY - p.height);
+  });
+  assert.equal(pcbSpan(flipped).low, Math.min(...parts.map(p=>p.low)));
 });

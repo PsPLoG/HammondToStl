@@ -77,14 +77,15 @@ function RandomCircuit({ board, selected }) {
       </group>;
     })}
     {selected && peak && <Html position={[peak.x, peak.height, peak.z]} center style={{pointerEvents:'none'}} zIndexRange={[9,0]}>
-      <span className="pcb-peak">최고 {peak.height.toFixed(1)} mm</span>
+      <span className="pcb-peak">{board.flipped ? '아래로' : '최고'} {peak.height.toFixed(1)} mm</span>
     </Html>}
   </group>;
 }
 
 export default function PCBModel({ board, selected, onSelect }) {
   const { width, length, thickness, componentHeight, solderHeight } = board;
-  return <group name={`pcb:${board.id}`} position={[board.x,board.bottomY,board.z]}
+  return <group name={`pcb:${board.id}`} position={[board.x, board.bottomY + (board.flipped ? thickness : 0), board.z]}
+    rotation={[board.flipped ? Math.PI : 0, 0, 0]}
     onClick={event => { event.stopPropagation(); onSelect(board.id); }}>
     <mesh position={[0,thickness/2,0]}>
       <boxGeometry args={[width,thickness,length]}/>

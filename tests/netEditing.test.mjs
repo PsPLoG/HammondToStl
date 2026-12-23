@@ -1,3 +1,5 @@
+import { netDelta, netMatrix } from '../src/faceNet.js';
+import { linkJacks, mirrorJack, pairedJack, syncMovedJacks, wallAtPointer } from '../src/netEditing.js';
 import { distribute } from '../src/layout.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -45,4 +47,45 @@ test('distribution only changes the selected parts on a face', () => {
   assert.equal(result.error, undefined);
   assert.equal(result.parts[2], c);
   assert.equal(result.parts[0].u, -result.parts[1].u);
+});
+
+for (const panel of ['top','lid']) {
+  test('drag from each side maps to both end walls on ' + panel, () => {
+    const preset = getPreset(DEFAULT_SETTINGS);
+    for (const source of ['left','right']) {
+      for (const face of ['front','back']) {
+        const [x,y] = netPoint({ face, u:13, v:-1 }, preset, panel);
+        const m = netMatrix(source, preset, panel);
+        const [u,v] = netDelta(m,x-m[4],y-m[5]);
+        const hit = wallAtPointer(source,{u,v},preset,panel);
+        assert.equal(hit.face,face);
+        assert.ok(Math.abs(hit.u-13)<1e-8 && Math.abs(hit.v+1)<1e-8);
+      }
+    }
+    assert.equal(wallAtPointer('left',{u:0,v:1000},preset,panel),null);
+  });
+}
+
+test('linked jacks mirror across X from either end, retaining roles, heights and saved links', () => {
+  const input = { type:'audioJack', id:'i', jackRole:'in', face:'right', u:5, v:-1 };
+  const output = { ...input, id:'o', jackRole:'out', face:'left', u:17 };
+  const parts = JSON.parse(JSON.stringify(linkJacks([input,output], 'i','o')));
+  assert.equal(parts[1].u,5);
+  assert.equal(pairedJack(parts,parts[1]),parts[0]);
+  for (const face of ['front','back']) {
+    const result = mirrorJack([parts[0],{...parts[1],face,u:-14,v:2}], 'o');
+    assert.deepEqual(result[0],{ ...parts[0],face,u:14,v:2 });
+    assert.equal(result[1].jackRole,'out');
+    const unlinked = linkJacks(result,'i',null);
+    assert.equal(pairedJack(unlinked,unlinked[1]),null);
+    assert.equal(mirrorJack(unlinked,'o'),unlinked);
+  }
+});
+
+test('multiple jack pairs move independently and cannot take another linked jack', () => {
+  const parts = ['a','b','c','d'].map((id,u)=>({type:'audioJack',face:'front',id,u,v:0}));
+  const pairs = linkJacks(linkJacks(parts,'a','b'),'c','d');
+  assert.equal(linkJacks(pairs,'a','c'),pairs);
+  const result = syncMovedJacks(pairs.map(p=>({...p,u:p.u+5})),['a','b','d']);
+  assert.deepEqual(result.map(p=>p.u),[5,-5,-3,3]);
 });

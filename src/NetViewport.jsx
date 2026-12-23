@@ -6,7 +6,7 @@ const home = { scale:1, x:0, y:0 };
 const additive = e => e.shiftKey || e.ctrlKey || e.metaKey;
 const point = (svg, e) => new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
 
-export default function NetViewport({ children, bounds, preset, panel, parts, ids, select, editing, onFace }) {
+export default function NetViewport({ children, bounds, preset, panel, parts, ids, select, editing, onFace, board, onBoardMove }) {
   const svg = useRef(null);
   const gesture = useRef(null);
   const touches = useRef(new Map());
@@ -54,7 +54,7 @@ export default function NetViewport({ children, bounds, preset, panel, parts, id
     const multi = touches.current.size >= 2;
     const move = pan || e.button === 1;
     if (!multi && !move && ((editing && mode !== 'box') || e.button !== 0 ||
-      (mode !== 'box' && e.target.closest('.component-marker,.pcb-footprint,.artwork-drag-frame,.artwork-move-handle,.artwork-resize-handle,[data-opposite]')))) return;
+      (mode !== 'box' && e.target.closest('.component-marker,.pcb-footprint,.pcb-handle,.artwork-drag-frame,.artwork-move-handle,.artwork-resize-handle,[data-opposite]')))) return;
     e.stopPropagation();
     e.preventDefault();
     svg.current.setPointerCapture(e.pointerId);
@@ -115,6 +115,12 @@ export default function NetViewport({ children, bounds, preset, panel, parts, id
       <g transform={`translate(${view.x} ${view.y}) scale(${view.scale})`}>{children}</g>
       {rect && <rect {...rect} fill="#148573" fillOpacity=".12" stroke="#148573" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" pointerEvents="none"/>}
     </svg>
-    <div className="diagram-footer"><span>휠 · 핀치 확대/축소</span><span>Space + 드래그 이동</span><span>Shift + 클릭 다중 선택</span></div>
+    {board ? <div className="net-height">
+      <label htmlFor="net-board-height">기판 높이 Y</label>
+      <input id="net-board-height" type="range" min="0" max={preset.h} step="0.1" value={board.bottomY}
+        onChange={e => onBoardMove(board.id, { bottomY: Number(e.target.value) })}/>
+      <output htmlFor="net-board-height">{board.bottomY.toFixed(1)} mm</output>
+    </div> :
+      <div className="diagram-footer"><span>휠 · 핀치 확대/축소</span><span>Space + 드래그 이동</span><span>Shift + 클릭 다중 선택</span></div>}
   </div>;
 }

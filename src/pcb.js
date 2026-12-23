@@ -6,21 +6,31 @@ const min = (n,a,b) => Math.max(a,Math.min(b,n));
 const n = (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback;
 export const PCB_GAP = 0.8;
 
+// Rotate around the PCB's local X axis. bottomY always locates the
+// substrate's lower surface, independently of the component side.
+function boardSpan(board, height) {
+  const solder = board.solderHeight ?? 0;
+  return {
+    low: board.bottomY - (board.flipped ? height : solder),
+    high: board.bottomY + board.thickness + (board.flipped ? solder : height),
+  };
+}
+
 export function pcbVolumes(board) {
-  const low = board.bottomY - (board.solderHeight ?? 0);
-  const top = board.bottomY + board.thickness;
-  const { x, z, width, length } = board;
-  if (board.kind !== 'random') return [{ x, z, width, length, low, high: top + (board.componentHeight ?? 0) }];
-  return [{ x, z, width, length, low, high: top }, ...randomComponents(board).map(p => ({
-    x: x + p.x, z: z + p.z, width: p.width, length: p.length, low: top, high: top + p.height,
+  const { x, z, width, length, flipped } = board;
+  const random = board.kind === 'random';
+  const base = { x, z, width, length, ...boardSpan(board, random ? 0 : (board.componentHeight ?? 0)) };
+  if (!random) return [base];
+  const surface = flipped ? base.low : base.high;
+  return [base, ...randomComponents(board).map(p => ({
+    x: x + p.x, z: z + (flipped ? -p.z : p.z), width: p.width, length: p.length,
+    low: flipped ? surface - p.height : surface, high: flipped ? surface : surface + p.height,
   }))];
 }
 
 export function pcbSpan(board) {
-  const low = board.bottomY - (board.solderHeight ?? 0);
   const height = board.kind === 'random' ? tallest(randomComponents(board))?.height : board.componentHeight;
-  const high = board.bottomY + board.thickness + (height ?? 0);
-  return { low, high };
+  return boardSpan(board, height ?? 0);
 }
 
 export function makePCB(preset, settings, index = 0, id = 'pcb-1') {
@@ -28,7 +38,7 @@ export function makePCB(preset, settings, index = 0, id = 'pcb-1') {
     id, name: 'PCB ' + (index + 1),
     width: Math.round(Math.min(40, preset.w - 2 * settings.wall - 8) * 10) / 10,
     length: Math.round(Math.min(60, preset.l - 2 * settings.wall - 16) * 10) / 10,
-    kind: "blank", componentHeight: 0, solderHeight: 0,
+    kind: "blank", flipped: false, componentHeight: 0, solderHeight: 0,
     thickness: 1.6, x: 0, z: 0, bottomY: 4.5 + index * 5,
   };
 }
@@ -44,6 +54,7 @@ export function sanitizePCB(value, preset, settings) {
     width: min(n(v.width, 30), 8, maxWidth),
     length: min(n(v.length, 40), 8, maxLength),
     ...(v.kind === 'random' && { seed: n(v.seed, 1) >>> 0 }),
+    flipped: v.flipped === true,
     kind: ['perf', 'pedal', 'random'].includes(v.kind) ? v.kind : 'blank',
     componentHeight: min(n(v.componentHeight, 0), 0, 100),
     solderHeight: min(n(v.solderHeight, 0), 0, 20),

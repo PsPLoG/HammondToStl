@@ -35,3 +35,58 @@ export function moveSelection(parts, ids, settings, dx, dy) {
     return { ...p, u:round1(p.u+u), v:round1(p.v+v) };
   });
 }
+
+// Pointer capture stays on the original nested SVG even when its part moves.
+// Resolve the pointer in net coordinates, then invert the destination wall.
+export function wallAtPointer(sourceFace, point, preset, panel) {
+  const [x,y] = netPoint({ face: sourceFace, ...point }, preset, panel);
+  for (const face of ['left','right','front','back']) {
+    const m = netMatrix(face, preset, panel);
+    const [u,v] = netDelta(m, x - m[4], y - m[5]);
+    const width = face === 'left' || face === 'right' ? preset.l : preset.w;
+    if (Math.abs(u) <= width/2 && Math.abs(v) <= preset.h/2) return { face, u, v };
+  }
+  return null;
+}
+
+export function pairedJack(parts, jack) {
+  if (jack?.type !== 'audioJack' || !jack.mirrorId) return null;
+  return parts.find(p => p.id === jack.mirrorId && p.id !== jack.id &&
+    p.type === 'audioJack' && p.mirrorId === jack.id) ?? null;
+}
+
+export function mirrorJack(parts, sourceId) {
+  const source = parts.find(p => p.id === sourceId);
+  const partner = pairedJack(parts, source);
+  if (!partner) return parts;
+  const opposite = { left:'right', right:'left' }[source.face];
+  return parts.map(p => p !== partner ? p : {
+    ...p, face: opposite ?? source.face, u: opposite ? source.u : -source.u || 0, v: source.v,
+  });
+}
+
+export function linkJacks(parts, id, partnerId) {
+  const source = parts.find(p => p.id === id && p.type === 'audioJack');
+  const partner = parts.find(p => p.id === partnerId && p.type === 'audioJack' && p !== source);
+  const existing = pairedJack(parts, partner);
+  if (!source || (partnerId && !partner) || (existing && existing.id !== id)) return parts;
+  const linked = parts.map(p => {
+    if (p === source) return { ...p, mirrorId: partner?.id };
+    if (p === partner) return { ...p, mirrorId: id };
+    if (p.mirrorId === id) return { ...p, mirrorId: undefined };
+    return p;
+  });
+  return mirrorJack(linked, id);
+}
+
+export function syncMovedJacks(parts, movedIds) {
+  const handled = new Set();
+  for (const id of movedIds) {
+    if (handled.has(id)) continue;
+    const other = pairedJack(parts, parts.find(p => p.id === id));
+    if (!other) continue;
+    parts = mirrorJack(parts, id);
+    handled.add(other.id);
+  }
+  return parts;
+}

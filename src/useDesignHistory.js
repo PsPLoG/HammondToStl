@@ -57,7 +57,7 @@ export function useDesignHistory(snapshot, restore) {
     const end = () => { h.drag = null; };
     const key = event => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing ||
-          event.target?.isContentEditable || event.target?.matches?.('input,textarea')) return;
+          event.target?.isContentEditable || event.target?.matches?.('input:not([type="range"]):not([type="checkbox"]),textarea')) return;
       const k = event.key.toLowerCase();
       if (k !== 'z' && k !== 'y') return;
       event.preventDefault();
