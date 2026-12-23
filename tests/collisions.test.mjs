@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_SETTINGS as settings, ENCLOSURES, DEFAULT_PARTS, getPreset } from '../src/presets.js';
 import { checkHardwareCollisions, makeHardwarePlacementCheck, needsMeasuredDepth } from '../src/hardwareCollisions.js';
-import { findOpenSpot, issueForPart } from '../src/layout.js';
+import { findOpenSpot, issueForPart, moveWithSnap } from '../src/layout.js';
 import { makePCB, checkPCBLayout } from '../src/pcb.js';
 import { getFastenerLayout } from '../src/fasteners.js';
 
@@ -76,4 +76,16 @@ test('side hardware and cutouts avoid roof and lid tabs while defaults remain cl
   assert.match(check([{ ...led, face: 'right', v: 10 }])[0].error, /탭/);
   assert.match(check([{ ...led, face: 'right', v: -10 }])[0].error, /내벽/);
   assert.deepEqual(check(DEFAULT_PARTS), []);
+});
+
+test('zero edge clearance allows low jacks but retains lid and tab collision checks', () => {
+  const options = { ...settings, edgeClearance: 0 };
+  const jack = { ...DEFAULT_PARTS.find(p => p.jackRole === 'in'), face: 'front', u: 14 };
+  const { v } = moveWithSnap(jack, jack.u, 100, [jack], options);
+  const low = { ...jack, v };
+  assert.equal(v, 5.7);
+  assert.equal(issueForPart(low, [low], options), null);
+  assert.deepEqual(check([low], [], options), []);
+  assert.match(check([{ ...low, u: 0 }], [], options)[0].error, /탭/);
+  assert.match(check([{ ...low, v: v + 0.1 }], [], options)[0].error, /반대편 판/);
 });

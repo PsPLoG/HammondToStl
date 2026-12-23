@@ -71,7 +71,8 @@ function sanitizeProject(json) {
   delete s.flipPreview;
   s.wall = clamp(Number(s.wall) || DEFAULT_SETTINGS.wall, 2, 5);
   s.lidThickness = clamp(Number(s.lidThickness) || DEFAULT_SETTINGS.lidThickness, 2.6, 6);
-  s.edgeClearance = clamp(Number(s.edgeClearance) || DEFAULT_SETTINGS.edgeClearance, 1.5, 10);
+  const edgeClearance = Number(s.edgeClearance ?? DEFAULT_SETTINGS.edgeClearance);
+  s.edgeClearance = clamp(Number.isFinite(edgeClearance) ? edgeClearance : DEFAULT_SETTINGS.edgeClearance, 0, 10);
   const partGap = Number(s.partGap);
   s.partGap = clamp(Number.isFinite(partGap) ? partGap : DEFAULT_SETTINGS.partGap, 0, 10);
   s.magnetDiameter = clamp(Number(s.magnetDiameter) || DEFAULT_SETTINGS.magnetDiameter, 3, 8);
@@ -861,7 +862,7 @@ function TopMenu({ onImage, settings, setSettings, face, parts, onAdd, boards, c
         <NumberField label="포켓 여유" value={settings.magnetTolerance} min={0} max={.8} onCommit={n => set({ magnetTolerance: n })} />
       </div>}
         <h3>배치 간격</h3>
-        <div className="two-fields"><NumberField label="벽 여유" value={settings.edgeClearance} min={1.5} max={10} onCommit={edgeClearance => setSettings(s => ({ ...s, edgeClearance }))} /><NumberField label="부품 간격" value={settings.partGap} min={0} max={10} onCommit={partGap => setSettings(s => ({ ...s, partGap }))} /></div>
+        <div className="two-fields"><NumberField label="벽 여유" value={settings.edgeClearance} min={0} max={10} onCommit={edgeClearance => setSettings(s => ({ ...s, edgeClearance }))} /><NumberField label="부품 간격" value={settings.partGap} min={0} max={10} onCommit={partGap => setSettings(s => ({ ...s, partGap }))} /></div>
         <details className="print-notes"><summary>출력 전 확인 사항</summary><div className="engineering-notes"><Info size={15}/><span>슬림 M3 기둥은 하몬드 도면의 <b>평면 내경 및 코너 여유를 참고해 설계</b>했습니다. 전체 내부 높이·내벽 구배와 제조사 제품의 기계적 호환성을 검증한 것은 아닙니다. 특히 3D 프린트 M3 나사는 강도가 낮을 수 있어 테스트 출력 후 금속 M3 나사 사용도 고려하세요.</span></div></details>
         </div>}
       </div>
