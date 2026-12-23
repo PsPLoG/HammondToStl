@@ -7,7 +7,9 @@ const packages = [
   { type: 'trim', name: '트리머', width: 5, length: 5, heights: [4, 6, 8], color: '#178cb6' },
 ];
 
-export function randomComponents({ width, length, seed }) {
+export const DEFAULT_COMPONENT_LIMIT = 12;
+
+export function randomComponents({ width, length, seed, maxComponentHeight = DEFAULT_COMPONENT_LIMIT }) {
   // A saved seed reproduces the same design after reload, undo and translation.
   let state = seed >>> 0;
   const random = () => {
@@ -27,7 +29,7 @@ export function randomComponents({ width, length, seed }) {
     const z = (random() - 0.5) * (length - l - 1.6);
     if (result.some(p => Math.abs(x-p.x) < (w+p.width)/2 + 0.8 &&
       Math.abs(z-p.z) < (l+p.length)/2 + 0.8)) continue;
-    result.push({ ...spec, x, z, width: w, length: l, rotated, height: pick(spec.heights) });
+    result.push({ ...spec, x, z, width: w, length: l, rotated, height: Math.min(maxComponentHeight, pick(spec.heights)) });
   }
   return result;
 }

@@ -56,14 +56,15 @@ function PedalCircuit({ board }) {
 }
 
 function RandomCircuit({ board, selected }) {
-  const parts = useMemo(() => randomComponents(board), [board.width, board.length, board.seed]);
+  const parts = useMemo(() => randomComponents(board), [board.width, board.length, board.seed, board.maxComponentHeight]);
   const peak = tallest(parts);
   return <group position={[0, board.thickness, 0]}>
     {parts.map((p, i) => {
       const w = p.rotated ? p.length : p.width;
       const l = p.rotated ? p.width : p.length;
-      const h = p.height;
-      return <group key={i} position={[p.x, 0, p.z]} rotation={[0, p.rotated ? Math.PI/2 : 0, 0]}>
+      // Scale the pins and body together for low height limits.
+      const h = p.type === 'dip' ? Math.max(4, p.height) : p.height;
+      return <group key={i} position={[p.x, 0, p.z]} scale={[1, p.height/h, 1]} rotation={[0, p.rotated ? Math.PI/2 : 0, 0]}>
         {p.type === 'dip' ? <>
           <Block at={[0, h/2 + .3, 0]} size={[6.4, h - .6, l]} color={p.color}/>
           {[-1,1].flatMap(side => [-3,-1,1,3].map(pin =>

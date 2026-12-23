@@ -88,7 +88,7 @@ test('random PCB packages fit the board, do not overlap and reproduce after impo
 });
 
 test('random PCB height and stacking checks follow the tallest package footprint', () => {
-  const a = { ...makePCB(preset, settings), kind: 'random', seed: 37 };
+  const a = { ...makePCB(preset, settings), kind: 'random', seed: 37, maxComponentHeight: 21 };
   const peak = tallest(randomComponents(a));
   const b = { ...a, id: 'b', kind: 'blank', x: peak.x, z: peak.z, width: 8, length: 8, bottomY: pcbSpan(a).high - 1 };
   const collides = board => checkPCBLayout([a,board],preset,settings,mounting).some(i => i.relatedId);
@@ -121,4 +121,17 @@ test('flipped random parts mirror Z around the board and extend below its substr
     assert.equal(parts[i].low, base.bottomY - p.height);
   });
   assert.equal(pcbSpan(flipped).low, Math.min(...parts.map(p=>p.low)));
+});
+
+test('random PCB height cap defaults to 12 mm and keeps the layout when edited', () => {
+  const board = { ...makePCB(preset, settings), kind: 'random', seed: 17 };
+  const original = randomComponents(board);
+  assert.equal(tallest(original).height, 12);
+  const legacy = sanitizePCB({ ...board, maxComponentHeight: undefined }, preset, settings);
+  assert.equal(legacy.maxComponentHeight, 12);
+  const capped = sanitizePCB({ ...board, maxComponentHeight: 8.5 }, preset, settings);
+  assert.deepEqual(randomComponents(capped), original.map(p => ({ ...p, height: Math.min(8.5, p.height) })));
+  assert.equal(pcbSpan(capped).high, board.bottomY + board.thickness + 8.5);
+  assert.equal(pcbSpan({ ...capped, flipped: true }).low, board.bottomY - 8.5);
+  assert.equal(Math.max(...pcbVolumes(capped).map(v => v.high)), pcbSpan(capped).high);
 });

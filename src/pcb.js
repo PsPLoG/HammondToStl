@@ -1,4 +1,4 @@
-import { randomComponents, tallest } from './pcbComponents.js';
+import { DEFAULT_COMPONENT_LIMIT, randomComponents, tallest } from './pcbComponents.js';
 import { webLimits } from './fasteners.js';
 import { getPreset } from './presets.js';
 
@@ -38,6 +38,7 @@ export function makePCB(preset, settings, index = 0, id = 'pcb-1') {
     id, name: 'PCB ' + (index + 1),
     width: Math.round(Math.min(40, preset.w - 2 * settings.wall - 8) * 10) / 10,
     length: Math.round(Math.min(60, preset.l - 2 * settings.wall - 16) * 10) / 10,
+    maxComponentHeight: DEFAULT_COMPONENT_LIMIT,
     kind: "blank", flipped: false, componentHeight: 0, solderHeight: 0,
     thickness: 1.6, x: 0, z: 0, bottomY: 4.5 + index * 5,
   };
@@ -56,6 +57,7 @@ export function sanitizePCB(value, preset, settings) {
     ...(v.kind === 'random' && { seed: n(v.seed, 1) >>> 0 }),
     flipped: v.flipped === true,
     kind: ['perf', 'pedal', 'random'].includes(v.kind) ? v.kind : 'blank',
+    maxComponentHeight: min(n(v.maxComponentHeight, DEFAULT_COMPONENT_LIMIT), 0.1, 100),
     componentHeight: min(n(v.componentHeight, 0), 0, 100),
     solderHeight: min(n(v.solderHeight, 0), 0, 20),
     thickness,

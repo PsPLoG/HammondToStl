@@ -1,6 +1,6 @@
 import NetViewport from './NetViewport.jsx';
 import { moveSelection, wallAtPointer, pairedJack, mirrorJack, linkJacks, syncMovedJacks } from './netEditing.js';
-import { randomComponents, tallest } from './pcbComponents.js';
+import { DEFAULT_COMPONENT_LIMIT, randomComponents, tallest } from './pcbComponents.js';
 import { useDesignHistory } from './useDesignHistory.js';
 import { netMatrix, netDelta, flipWallPart } from './faceNet.js';
 import PCBModel from './PCBModel.jsx';
@@ -1139,10 +1139,12 @@ function PCBInspector({ checkStatus, board, pcbIssues, preset, settings, onUpdat
           <b className={low < 1.7 - 1e-3 ? 'danger' : ''}>{Math.abs(low).toFixed(1)} mm</b>
         </div>
         <div className="two-fields">
-          {!peak && <NumberField label={board.flipped ? '아래쪽 부품 높이' : '위쪽 부품 높이'} value={board.componentHeight} min={0} max={100} onCommit={componentHeight => onUpdate(board.id,{componentHeight})} />}
+          {peak ? <NumberField label="최대 부품 높이" value={board.maxComponentHeight ?? DEFAULT_COMPONENT_LIMIT}
+            min={0.1} max={100} onCommit={maxComponentHeight => onUpdate(board.id, { maxComponentHeight })} /> :
+            <NumberField label={board.flipped ? '아래쪽 부품 높이' : '위쪽 부품 높이'} value={board.componentHeight} min={0} max={100} onCommit={componentHeight => onUpdate(board.id,{componentHeight})} />}
           <NumberField label={board.flipped ? '위쪽 납땜' : '아래쪽 납땜'} value={board.solderHeight} min={0} max={20} onCommit={solderHeight => onUpdate(board.id,{solderHeight})} />
         </div>
-        <p className="micro-help">{peak ? '예시 치수입니다. 돌출 높이는 부품면 기준이며 부품별 외곽 치수로 간섭을 검사합니다. 기판 크기를 바꾸면 배치가 달라집니다.' : '부품 배치는 예시입니다. 간섭 검사는 기판 전체 면적에 돌출 높이를 적용합니다. 모델을 바꾸면 높이가 초기화됩니다.'}</p>
+        <p className="micro-help">{peak ? '최대 부품 높이는 기판 부품면 기준입니다. 설정한 높이를 초과하는 예시 부품만 낮춰 간섭을 검사합니다. 기판 크기를 바꾸면 배치가 달라집니다.' : '부품 배치는 예시입니다. 간섭 검사는 기판 전체 면적에 돌출 높이를 적용합니다. 모델을 바꾸면 높이가 초기화됩니다.'}</p>
       </div>
       <div className="inspector-section"><h4><Ruler size={15} /> 실물 기판 크기</h4><div className="two-fields">
         <NumberField label="너비 X" value={board.width} min={8} max={Math.max(8,preset.w-2*settings.wall-1.6)} onCommit={width => onUpdate(board.id,{width})} />
