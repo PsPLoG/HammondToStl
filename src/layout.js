@@ -189,8 +189,8 @@ export function nearestNeighbor(part, parts) {
   return best;
 }
 
-export function distribute(parts, face, axis, settings, checkPosition = () => true) {
-  const target = parts.filter(p => p.face === face).sort((a, b) => a[axis] - b[axis]);
+export function distribute(parts, face, axis, settings, checkPosition = () => true, selection = null) {
+  const target = parts.filter(p => p.face === face && (!selection || selection.includes(p.id))).sort((a, b) => a[axis] - b[axis]);
   if (target.length < 2) return { parts, error: '해당 면에 부품이 2개 이상 있어야 합니다.' };
   const d = faceSize(settings, face);
   const size = axis === 'u' ? d.width : d.height;

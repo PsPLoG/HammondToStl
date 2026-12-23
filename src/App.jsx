@@ -1,3 +1,5 @@
+import NetViewport from './NetViewport.jsx';
+import { moveSelection } from './netEditing.js';
 import { randomComponents, tallest } from './pcbComponents.js';
 import { useDesignHistory } from './useDesignHistory.js';
 import { netMatrix, netDelta, flipWallPart } from './faceNet.js';
@@ -192,9 +194,9 @@ function Drawing({ unfolded, onFace, graphics, editing, onArtworkSelect, onArtwo
   const width = 2*w + 2*h + 36;
   const oppositeX = w + h + 4;
   const height = l + 2*h + 32;
-  return <div className="diagram-wrap">
-    <div className="diagram-intro"><MousePointer2 size={14}/> 면을 눌러 선택 · 부품을 드래그해 이동</div>
-    <svg className="face-svg" viewBox={[-w/2-h-16,-height/2,width,height].join(' ')} aria-label="케이스 전개도">
+  return <NetViewport key={[w,l,h,main].join('-')} bounds={[-w/2-h-16,-height/2,width,height]}
+    preset={preset} panel={main} parts={props.parts} ids={props.selectedIds} select={props.selectGroup}
+    editing={editing} onFace={onFace}>
       {FACES.map(({id}) => {
         const matrix = netMatrix(id, preset, settings.mountingPanel);
         const [a,b,c,d,x,y] = matrix;
@@ -202,7 +204,7 @@ function Drawing({ unfolded, onFace, graphics, editing, onArtworkSelect, onArtwo
         const side = id === 'left' || id === 'right';
         const labelX = x;
         const labelY = side ? -l/2-7 : y + Math.sign(y)*(h/2+7);
-        return <g key={id} onPointerDownCapture={() => { onFace(id, true); if (editing && id === 'top') onArtworkSelect(main); }}>
+        return <g key={id} data-face={id} onPointerDownCapture={() => { onFace(id, true); if (editing && id === 'top') onArtworkSelect(main); }}>
           <g transform={`matrix(${matrix.join(' ')})`} style={{'--upright': `matrix(${a},${c},${b},${d},0,0)`}}>
             <FaceDiagram {...props} face={id} net active={active} {...(id === 'top' ? imageProps(main) : {})} />
           </g>
@@ -213,7 +215,7 @@ function Drawing({ unfolded, onFace, graphics, editing, onArtworkSelect, onArtwo
           </text>}
         </g>;
       })}
-      <g transform={`translate(${oppositeX} 0)`} onPointerDownCapture={() => onArtworkSelect(opposite)}>
+      <g data-opposite="" transform={`translate(${oppositeX} 0)`} onPointerDownCapture={() => onArtworkSelect(opposite)}>
         {/* Folding across the right wall reverses both exterior axes. */}
         <g transform="rotate(180)">
           <FaceDiagram {...props} {...imageProps(opposite)} face="top" net reversePanel active={editing === opposite}
@@ -223,12 +225,10 @@ function Drawing({ unfolded, onFace, graphics, editing, onArtworkSelect, onArtwo
           {panelName(opposite)} · 180°
         </text>
       </g>
-    </svg>
-    <div className="diagram-footer"><span>가공면 · {faceLabel('top',settings)}</span><span>Shift = 스냅 해제</span><span>방향키 이동</span></div>
-  </div>;
+  </NetViewport>;
 }
 
-function FaceDiagram({ net, reversePanel, active, settings, parts, face, selectedId, onSelect, onMove, showGuides, boards, selectedBoardId, onBoardSelect, onBoardMove, artwork, artworkPreview, onArtworkSelect, onArtworkChange, overlaps, invalidParts }) {
+function FaceDiagram({ selectedIds, selectGroup, moveGroup, net, reversePanel, active, settings, parts, face, selectedId, onSelect, onMove, showGuides, boards, selectedBoardId, onBoardSelect, onBoardMove, artwork, artworkPreview, onArtworkSelect, onArtworkChange, overlaps, invalidParts }) {
   const svgRef = useRef(null);
   const artworkMoveRef = useRef(null);
   const dragging = useRef(null);
@@ -273,9 +273,16 @@ function FaceDiagram({ net, reversePanel, active, settings, parts, face, selecte
   const startDrag = (e, part) => {
     if (e.button !== 0 || dragging.current) return;
     e.preventDefault(); e.stopPropagation();
-    onSelect(part.id);
+    const multi = net && !reversePanel && (e.shiftKey || e.ctrlKey || e.metaKey);
+    const included = selectedIds.includes(part.id);
+    if (multi) {
+      selectGroup(included ? selectedIds.filter(id => id !== part.id) : [...selectedIds, part.id]);
+      return;
+    }
+    const group = net && included && selectedIds.length > 1;
+    if (!group) onSelect(part.id);
     const raw = toLocal(e);
-    dragging.current = { kind: 'part', pointerId: e.pointerId, id: part.id, offU: part.u - raw.u, offV: part.v - raw.v };
+    dragging.current = { kind: 'part', group: group ? { parts, raw, ids:selectedIds } : null, pointerId: e.pointerId, id: part.id, offU: part.u - raw.u, offV: part.v - raw.v };
     svgRef.current?.setPointerCapture(e.pointerId);
   };
   const startBoardDrag = (e, board) => {
@@ -321,6 +328,12 @@ function FaceDiagram({ net, reversePanel, active, settings, parts, face, selecte
       const moved = movePCB(board, p.u + drag.offU, p.v * depthDirection + drag.offV, preset, settings);
       onBoardMove(board.id, { x: moved.x, z: moved.z });
       setSnaps(null);
+      return;
+    }
+    if (drag.group) {
+      const [a,b,c,d] = netMatrix(face, preset, settings.mountingPanel);
+      const du = p.u - drag.group.raw.u, dv = p.v - drag.group.raw.v;
+      moveGroup(drag.group.parts, drag.group.ids, a*du+c*dv, b*du+d*dv);
       return;
     }
     const target = parts.find(x => x.id === drag.id);
@@ -454,11 +467,11 @@ function FaceDiagram({ net, reversePanel, active, settings, parts, face, selecte
           </g>}
           {inFace.map(p => {
             const meta = COMPONENTS[p.type];
-            const active = focused?.id === p.id;
+            const active = selectedIds.includes(p.id);
             const invalid = invalidParts.has(p.id);
             const body = panelBody(p);
             const radius = clearanceDiameter(p) / 2;
-            return <g key={p.id} onPointerDown={ev => startDrag(ev, p)} role="button" aria-label={`${meta.label} 선택 및 드래그`} className={`component-marker ${active ? 'selected' : ''}`}>
+            return <g key={p.id} onPointerDown={ev => startDrag(ev, p)} role="button" aria-pressed={active} aria-label={`${meta.label} 선택 및 드래그`} className={`component-marker ${active ? 'selected' : ''}`}>
               <circle cx={p.u} cy={p.v} r={radius} fill={invalid ? '#ffe0df' : meta.color} fillOpacity={active ? 0.28 : 0.16} stroke={invalid ? '#de6660' : active ? '#1d8077' : '#849e9e'} strokeWidth={active ? 0.65 : 0.3} strokeDasharray={active ? '0' : '1.4 1.1'} />
               {body && <rect x={body.left} y={body.top} width={body.right - body.left} height={body.bottom - body.top}
                 fill="none" stroke={invalid ? '#de6660' : '#638182'} strokeWidth=".3" strokeDasharray="1 .8" aria-label="내부 몸체 외곽" />}
@@ -1156,7 +1169,15 @@ export default function App() {
   const [selectedBoardId, setSelectedBoardId] = useState(null);
   const [unfolded, setUnfolded] = useState(true);
   const [activeFace, setActiveFace] = useState('top');
-  const [selectedId, setSelectedId] = useState('foot-1');
+  const [selectedIds, setSelectedIds] = useState(['foot-1']);
+  const selectedId = selectedIds.at(-1) ?? null;
+  const setSelectedId = id => setSelectedIds(id ? [id] : []);
+  const selectGroup = ids => {
+    setSelectedIds(ids);
+    setSelectedBoardId(null);
+    if (ids.length) setImageTab(false);
+  };
+  const moveGroup = (base, ids, dx, dy) => setParts(moveSelection(base, ids, settings, dx, dy));
   const [notification, setNotification] = useState(null);
   const [busy, setBusy] = useState(false);
   const fileRef = useRef(null);
@@ -1183,7 +1204,7 @@ export default function App() {
     setParts(list => list.map(flipWallPart));
     // Keep the PCB footprint aligned with the controls, retaining its lid standoff.
     setBoards(list => list.map(board => ({ ...board, z: board.z ? -board.z : 0 })));
-    setSelectedId(id => parts.some(p => p.id === id && p.face === 'top') ? id : null);
+    setSelectedId(selected?.face === 'top' ? selected.id : null);
     setSettings(previous => ({ ...previous, mountingPanel, showLid: true, exploded: false }));
     setActiveFace('top');
   };
@@ -1337,7 +1358,7 @@ export default function App() {
 
   const history = useDesignHistory({
     settings, parts, boards, artworks, originals, imports, imagePanel, imageTab,
-    selectedId, selectedBoardId, activeFace, cadAssets, cadEdit,
+    selectedIds, selectedBoardId, activeFace, cadAssets, cadEdit,
     cadRequests: new Map(activeAutoCadRequest.current), cadLoading, cadErrors,
   }, (entry, redo) => {
     ++artworkRequest.current;
@@ -1359,7 +1380,8 @@ export default function App() {
     setImports(entry.imports);
     setImagePanel(entry.imagePanel);
     setImageTab(entry.imageTab);
-    setSelectedId(entry.selectedId);
+    if (entry.selectedIds.length > 1) setUnfolded(true);
+    setSelectedIds(entry.selectedIds);
     setSelectedBoardId(entry.selectedBoardId);
     setActiveFace(entry.activeFace);
     notify(redo ? '다시 실행했습니다.' : '수정을 되돌렸습니다.');
@@ -1467,6 +1489,12 @@ export default function App() {
     setSelectedId(null);
     notify('부품이 삭제되었습니다.');
   };
+  const deleteGroup = () => {
+    selectedIds.forEach(onRemoveCad);
+    setParts(list => list.filter(p => !selectedIds.includes(p.id)));
+    selectGroup([]);
+    notify(`부품 ${selectedIds.length}개를 삭제했습니다.`);
+  };
   const duplicatePart = (id) => {
     const original = parts.find(p => p.id === id);
     if (!original) return;
@@ -1479,12 +1507,19 @@ export default function App() {
   };
   const autoSpace = (screenAxis) => {
     let axis = screenAxis;
-    const fitsHardware = makeHardwarePlacementCheck(parts, boards, preset, settings, cadAssets, p => p.face === activeFace);
-    if (unfolded && ['left','right'].includes(activeFace)) axis = axis === 'u' ? 'v' : 'u';
-    const result = distribute(parts, activeFace, axis, settings, fitsHardware);
+    const selection = selectedIds.length > 1 ? selectedIds : null;
+    const face = selection ? selected.face : activeFace;
+    if (selection && parts.some(p => selection.includes(p.id) && p.face !== face)) {
+      notify('균등 배치는 같은 면의 부품끼리만 가능합니다.', 'error');
+      return;
+    }
+    const fitsHardware = makeHardwarePlacementCheck(parts, boards, preset, settings, cadAssets,
+      p => p.face === face && (!selection || selection.includes(p.id)));
+    if (unfolded && ['left','right'].includes(face)) axis = axis === 'u' ? 'v' : 'u';
+    const result = distribute(parts, face, axis, settings, fitsHardware, selection);
     if (result.error) { notify(result.error, 'error'); return; }
     setParts(result.parts);
-    notify(`${faceLabel(activeFace, settings)} · ${screenAxis === 'u' ? '가로' : '세로'} 균등 간격 ${mm(result.gap)}`);
+    notify(`${faceLabel(face, settings)} · ${screenAxis === 'u' ? '가로' : '세로'} 균등 간격 ${mm(result.gap)}`);
   };
   const projectJson = () => JSON.stringify({ format: 'pedalform-enclosure', version: 5, settings, parts, boards, artworks }, null, 2);
   const saveJson = () => {
@@ -1582,11 +1617,20 @@ export default function App() {
   const currentParts = parts.filter(p => p.face === activeFace);
   useEffect(() => {
     const onKey = e => {
+      if (unfolded && !imageTab && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' &&
+          !e.target.closest?.('input,textarea,select,[contenteditable=true]') &&
+          (e.target.closest?.('#drawing') || document.querySelector('.net-viewport:hover'))) {
+        e.preventDefault();
+        selectGroup(parts.map(p => p.id));
+        return;
+      }
       if (imageTab || e.target instanceof HTMLSelectElement || (!selectedId && !selectedBoardId) || e.altKey || e.metaKey || e.ctrlKey) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target?.isContentEditable) return;
+      if (e.key === 'Escape') { selectGroup([]); return; }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         if (selectedBoardId) removeBoard(selectedBoardId);
+        else if (selectedIds.length > 1) deleteGroup();
         else deletePart(selectedId);
         return;
       }
@@ -1601,6 +1645,7 @@ export default function App() {
         dragBoard(board.id, { x: board.x + du, z: board.z + (settings.mountingPanel === 'lid' ? -dv : dv) });
         return;
       }
+      if (selectedIds.length > 1) return moveGroup(parts, selectedIds, du, dv);
       const part = parts.find(p => p.id === selectedId);
       if (!part) return;
       const [u,v] = unfolded ? netDelta(netMatrix(part.face, getPreset(settings), settings.mountingPanel), du, dv) : [du,dv];
@@ -1609,7 +1654,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [unfolded, imageTab, selectedId, selectedBoardId, settings, parts, boards]);
+  }, [unfolded, imageTab, selectedIds, selectedBoardId, settings, parts, boards]);
 
   return <div className="app-shell">
     <header id="design-tools" className="topbar">
@@ -1658,7 +1703,7 @@ export default function App() {
           <section id="drawing" className="drawing-panel">
             <div className="panel-top">
               <h2><BoxSelect size={17} />2D 도면</h2>
-              <div className="editor-tools"><button aria-pressed={unfolded} className={unfolded ? 'active' : ''} onClick={() => setUnfolded(v => !v)}>전개도</button></div>
+              <div className="editor-tools"><button aria-pressed={unfolded} className={unfolded ? 'active' : ''} onClick={() => { setUnfolded(v => !v); if (selectedIds.length > 1) selectGroup([]); }}>전개도</button></div>
               <div className="editor-tools" role="group" aria-label="가공할 판">
               <button className={settings.mountingPanel === 'top' ? 'active' : ''}
                 aria-pressed={settings.mountingPanel === 'top'} onClick={() => chooseMountingPanel('top')}>상판 가공</button>
@@ -1669,10 +1714,10 @@ export default function App() {
             <div className="face-tabs">
               {FACES.map(f => <button key={f.id} onClick={() => onFace(f.id)} className={activeFace === f.id ? 'active' : ''}><span>{f.number}</span>{faceLabel(f.id, settings)}<b className={issues.some(i => parts.some(p => p.id === i.id && p.face === f.id)) ? 'has-issue' : ''}>{parts.filter(p => p.face === f.id).length}</b></button>)}
             </div>
-            <div className="editor-tools"><button onClick={() => autoSpace('u')} title="간섭 영역 기준 가로 균등 배치"><MoveHorizontal size={16} /> 가로 균등</button><button onClick={() => autoSpace('v')} title="간섭 영역 기준 세로 균등 배치"><MoveVertical size={16} /> 세로 균등</button>
+            <div className="editor-tools"><button onClick={() => autoSpace('u')} title="간섭 영역 기준 가로 균등 배치"><MoveHorizontal size={16} />{selectedIds.length > 1 ? '선택 가로 균등' : '가로 균등'}</button><button onClick={() => autoSpace('v')} title="간섭 영역 기준 세로 균등 배치"><MoveVertical size={16} />{selectedIds.length > 1 ? '선택 세로 균등' : '세로 균등'}</button>
               <button className={`guides-toggle ${settings.showDimensions ? 'active' : ''}`} onClick={() => setSettings(s => ({ ...s, showDimensions: !s.showDimensions }))} title="거리 가이드 표시 전환">{settings.showDimensions ? <Eye size={16} /> : <EyeOff size={16} />} 거리 가이드</button>
             </div>
-            <Drawing unfolded={unfolded} onFace={onFace} settings={settings} parts={parts} face={activeFace} selectedId={selectedId} onSelect={selectPart} onMove={updatePart} showGuides={settings.showDimensions} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} onBoardMove={dragBoard} graphics={graphics} editing={imageTab && imagePanel} onArtworkSelect={panel => { setImagePanel(panel); setImageTab(true); }} onArtworkChange={replaceArtwork} overlaps={overlaps} invalidParts={invalidParts} />
+            <Drawing selectedIds={selectedIds} selectGroup={selectGroup} moveGroup={moveGroup} unfolded={unfolded} onFace={onFace} settings={settings} parts={parts} face={activeFace} selectedId={selectedId} onSelect={selectPart} onMove={updatePart} showGuides={settings.showDimensions} boards={boards} selectedBoardId={selectedBoardId} onBoardSelect={selectBoard} onBoardMove={dragBoard} graphics={graphics} editing={imageTab && imagePanel} onArtworkSelect={panel => { setImagePanel(panel); setImageTab(true); }} onArtworkChange={replaceArtwork} overlaps={overlaps} invalidParts={invalidParts} />
             <div className="panel-footnote"><span>{faceLabel(activeFace, settings)} / {currentParts.length}개 부품</span><span className="mono">{faceSize(settings, activeFace).width.toFixed(1)} × {faceSize(settings, activeFace).height.toFixed(1)} mm</span></div>
           </section>
           <section id="preview" className="model-panel">
@@ -1704,7 +1749,16 @@ export default function App() {
           </button>
         </div>
         <section role="tabpanel" id="part-properties" aria-labelledby="part-tab" hidden={imageTab}>
-      {selectedBoard ? <PCBInspector checkStatus={checkStatus} board={selectedBoard} pcbIssues={issues} settings={settings} preset={preset} onUpdate={updateBoard} onDelete={removeBoard} issueCount={issues.length} /> :
+      {selectedIds.length > 1 ? <div className="inspector-body">
+        <div className="inspector-section"><h4><BoxSelect size={16}/>부품 {selectedIds.length}개 선택</h4>
+          <p className="micro-help">드래그 또는 방향키로 함께 이동합니다. Shift + 클릭으로 선택을 바꿀 수 있습니다.</p>
+          {parts.filter(p => selectedIds.includes(p.id)).map(p =>
+            <button className="net-item" key={p.id} onClick={() => { selectPart(p.id); onFace(p.face, true); }}>
+              {faceLabel(p.face, settings)} · {COMPONENTS[p.type].label} ({p.u}, {p.v})</button>)}
+          <div className="inspect-actions"><button onClick={() => selectGroup([])}>선택 해제</button>
+            <button className="delete" onClick={deleteGroup}><Trash2 size={15}/>선택 삭제</button></div>
+        </div>
+      </div> : selectedBoard ? <PCBInspector checkStatus={checkStatus} board={selectedBoard} pcbIssues={issues} settings={settings} preset={preset} onUpdate={updateBoard} onDelete={removeBoard} issueCount={issues.length} /> :
         <Inspector checkStatus={checkStatus} selected={selected} parts={parts} settings={settings} onUpdate={updatePart} onDuplicate={duplicatePart} onDelete={deletePart} issues={issues} cadAssets={cadAssets} onCatalogCad={onCatalogCad} onLocalCad={onLocalCad} onRemoveCad={onRemoveCad} onAdjustCad={onAdjustCad} cadLoading={cadLoading} cadErrors={cadErrors} />}
         </section>
         <section id="artwork" role="tabpanel" aria-labelledby="image-tab" hidden={!imageTab} className="artwork-controls">

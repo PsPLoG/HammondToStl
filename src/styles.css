@@ -737,3 +737,12 @@ button { -webkit-tap-highlight-color: transparent; }
 .pcb-heights strong { font-size:15px; color:#11644f; }
 .pcb-heights .danger { color:#bd243b; }
 .pcb-peak { display:block; transform:translateY(-85%); background:#163a35; color:#c5ff9b; white-space:nowrap; padding:4px 7px; border-radius:5px; font-size:11px; font-weight:700; }
+
+.net-controls { display:flex; align-items:center; flex-wrap:wrap; gap:3px; }
+.net-controls button,.net-item { display:flex; align-items:center; justify-content:center; gap:4px; font-size:11px; font-weight:650; padding:5px 7px; border:1px solid #d4e1dc; color:#355951; background:white; border-radius:6px; min-height:28px; }
+.net-controls button:hover,.net-controls button[aria-pressed=true],.net-item:hover { background:#d0f3e6; border-color:#68b59f; }
+.net-controls button:disabled { opacity:.45; }
+.net-item { width:100%; margin:5px 0; justify-content:flex-start; }
+.net-viewport[data-mode=pan],.net-viewport[data-mode=pan] * { cursor:grab!important; }
+.net-viewport[data-mode=box],.net-viewport[data-mode=box] * { cursor:crosshair!important; }
+.net-viewport { overflow:hidden; }
