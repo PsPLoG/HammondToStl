@@ -1,5 +1,5 @@
 import { getFastenerLayout, webLimits, TAB_RISE, getLidTabs } from './fasteners.js';
-import { pcbSpan } from './pcb.js';
+import { pcbVolumes } from './pcb.js';
 import * as THREE from 'three';
 import { CAD_CATALOG, makeMountedCadPart } from './externalCad.js';
 import { COMPONENTS } from './presets.js';
@@ -8,7 +8,7 @@ import { hardwarePreset } from './hardwarePresets.js';
 import { hasPartReference, makePartReference } from './partModels.js';
 
 function pcbBounds(board) {
-  const { low, high } = pcbSpan(board);
+  const { low, high } = board;
   return new THREE.Box3().setFromCenterAndSize(
     new THREE.Vector3(board.x, (low + high) / 2, board.z),
     new THREE.Vector3(board.width, high - low, board.length),
@@ -99,7 +99,7 @@ export function checkHardwareCollisions(parts, boards, preset, settings, assets)
   const structuralIssue = caseCheck(preset, settings);
   const hardware = parts.map(part => ({ part, box: mountedBounds(part, preset, settings, assets[part.id]) }))
     .filter(item => item.box);
-  const pcbs = boards.map(board => ({ id: board.id, name: board.name, box: pcbBounds(board) }));
+  const pcbs = boards.map(board => ({ id: board.id, name: board.name, boxes: pcbVolumes(board).map(pcbBounds) }));
   const issues = [];
   const label = part => part.jackRole?.toUpperCase() ?? COMPONENTS[part.type].label;
   for (const [i, { part, box }] of hardware.entries()) {
@@ -113,7 +113,7 @@ export function checkHardwareCollisions(parts, boards, preset, settings, assets)
       );
     }
     for (const board of pcbs) {
-      if (overlap(box, board.box)) issues.push({ id: part.id, relatedId: board.id, error: `${label(part)} ↔ ${board.name}: 3D 외형 겹침` });
+      if (board.boxes.some(bounds => overlap(box, bounds))) issues.push({ id: part.id, relatedId: board.id, error: `${label(part)} ↔ ${board.name}: 3D 외형 겹침` });
     }
   }
   return issues;
@@ -124,7 +124,7 @@ export function makeHardwarePlacementCheck(parts, boards, preset, settings, asse
   const existing = new Map(parts.map(part => [part.id, part]));
   const fixed = parts.filter(p => !moving(p)).map(part => ({ part, box: mountedBounds(part, preset, settings, assets[part.id]) }))
     .filter(item => item.box);
-  const pcbs = boards.map(pcbBounds);
+  const pcbs = boards.flatMap(pcbVolumes).map(pcbBounds);
   const alpha = CAD_CATALOG.potentiometer[0];
   const cachedAlpha = Object.values(assets).find(asset => asset.id === alpha.id);
   const defaultAlpha = cachedAlpha && { ...cachedAlpha, ...alpha, offsetX: 0, offsetY: 0, offsetZ: 0 };

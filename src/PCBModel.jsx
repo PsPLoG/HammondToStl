@@ -1,3 +1,5 @@
+import { Html } from '@react-three/drei';
+import { randomComponents, tallest } from './pcbComponents.js';
 import React, { useMemo, useEffect } from 'react';
 import * as THREE from 'three';
 
@@ -53,6 +55,33 @@ function PedalCircuit({ board }) {
   </group>;
 }
 
+function RandomCircuit({ board, selected }) {
+  const parts = useMemo(() => randomComponents(board), [board.width, board.length, board.seed]);
+  const peak = tallest(parts);
+  return <group position={[0, board.thickness, 0]}>
+    {parts.map((p, i) => {
+      const w = p.rotated ? p.length : p.width;
+      const l = p.rotated ? p.width : p.length;
+      const h = p.height;
+      return <group key={i} position={[p.x, 0, p.z]} rotation={[0, p.rotated ? Math.PI/2 : 0, 0]}>
+        {p.type === 'dip' ? <>
+          <Block at={[0, h/2 + .3, 0]} size={[6.4, h - .6, l]} color={p.color}/>
+          {[-1,1].flatMap(side => [-3,-1,1,3].map(pin =>
+            <Block key={side + '-' + pin} at={[side*3.6, .8, pin*1.27]} size={[.8,1.6,.6]}/>))}
+        </> : <Block at={[0,h/2,0]} size={[w,h,l]} color={p.color}/>}
+        {p.type === 'resistor' && [-1,1].map(side =>
+          <Block key={side} at={[side*1.3,h/2,0]} size={[.6,h+.01,l]}/>)}
+        {p.type === 'trim' && <Block at={[0,h,0]} size={[3,.01,.6]} color="#efbc58"/>}
+        {p.type === 'relay' && [-2,0,2].map(z =>
+          <Block key={z} at={[-1,h,z]} size={[5,.01,.45]} color="#b3cee5"/>)}
+      </group>;
+    })}
+    {selected && peak && <Html position={[peak.x, peak.height, peak.z]} center style={{pointerEvents:'none'}} zIndexRange={[9,0]}>
+      <span className="pcb-peak">최고 {peak.height.toFixed(1)} mm</span>
+    </Html>}
+  </group>;
+}
+
 export default function PCBModel({ board, selected, onSelect }) {
   const { width, length, thickness, componentHeight, solderHeight } = board;
   return <group name={`pcb:${board.id}`} position={[board.x,board.bottomY,board.z]}
@@ -62,8 +91,9 @@ export default function PCBModel({ board, selected, onSelect }) {
       {board.kind === 'perf' ? <PerfBoard board={board} selected={selected}/> :
         <meshStandardMaterial color={selected ? '#55c99a' : '#167754'}/>}
     </mesh>
+    {board.kind === 'random' && <RandomCircuit board={board} selected={selected}/> }
     {board.kind === 'pedal' && componentHeight > 0 && <PedalCircuit board={board}/>}
-    {[[componentHeight,thickness+componentHeight/2],[solderHeight,-solderHeight/2]].map(([height,y],i) =>
+    {[[board.kind === 'random' ? 0 : componentHeight,thickness+componentHeight/2],[solderHeight,-solderHeight/2]].map(([height,y],i) =>
       height > 0 && (selected || i || board.kind !== 'pedal') ? <mesh key={i} position={[0,y,0]}>
         <boxGeometry args={[width,height,length]}/>
         <meshBasicMaterial color="#53cecd" transparent opacity={.14} depthWrite={false}/>

@@ -1,3 +1,4 @@
+import { randomComponents, tallest } from './pcbComponents.js';
 import { webLimits } from './fasteners.js';
 import { getPreset } from './presets.js';
 
@@ -5,9 +6,20 @@ const min = (n,a,b) => Math.max(a,Math.min(b,n));
 const n = (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback;
 export const PCB_GAP = 0.8;
 
+export function pcbVolumes(board) {
+  const low = board.bottomY - (board.solderHeight ?? 0);
+  const top = board.bottomY + board.thickness;
+  const { x, z, width, length } = board;
+  if (board.kind !== 'random') return [{ x, z, width, length, low, high: top + (board.componentHeight ?? 0) }];
+  return [{ x, z, width, length, low, high: top }, ...randomComponents(board).map(p => ({
+    x: x + p.x, z: z + p.z, width: p.width, length: p.length, low: top, high: top + p.height,
+  }))];
+}
+
 export function pcbSpan(board) {
   const low = board.bottomY - (board.solderHeight ?? 0);
-  const high = board.bottomY + board.thickness + (board.componentHeight ?? 0);
+  const height = board.kind === 'random' ? tallest(randomComponents(board))?.height : board.componentHeight;
+  const high = board.bottomY + board.thickness + (height ?? 0);
   return { low, high };
 }
 
@@ -31,7 +43,8 @@ export function sanitizePCB(value, preset, settings) {
     name: String(v.name || 'PCB').slice(0, 48),
     width: min(n(v.width, 30), 8, maxWidth),
     length: min(n(v.length, 40), 8, maxLength),
-    kind: ['perf', 'pedal'].includes(v.kind) ? v.kind : 'blank',
+    ...(v.kind === 'random' && { seed: n(v.seed, 1) >>> 0 }),
+    kind: ['perf', 'pedal', 'random'].includes(v.kind) ? v.kind : 'blank',
     componentHeight: min(n(v.componentHeight, 0), 0, 100),
     solderHeight: min(n(v.solderHeight, 0), 0, 20),
     thickness,
@@ -105,14 +118,16 @@ export function checkPCBLayout(boards, presetOrKey, settings, mounting) {
       errors.push({ id: board.id, error: `${label}: 코너 체결 기둥·외벽 보강부(${corners.join(', ')})와 최소 ${PCB_GAP} mm 간격이 필요합니다.` });
     }
   }
+  const volumes = boards.map(pcbVolumes);
   for (let i = 0; i < boards.length; i++) {
     const a = boards[i];
     for (let j = i + 1; j < boards.length; j++) {
       const b = boards[j];
-      const overlapX = Math.abs(a.x - b.x) < (a.width+b.width)/2 + PCB_GAP;
-      const overlapZ = Math.abs(a.z - b.z) < (a.length+b.length)/2 + PCB_GAP;
-      const overlapY = pcbSpan(a).low < pcbSpan(b).high + PCB_GAP && pcbSpan(b).low < pcbSpan(a).high + PCB_GAP;
-      if (overlapX && overlapZ && overlapY) errors.push({ id: b.id, relatedId: a.id, error: `${a.name || 'PCB'} ↔ ${b.name || 'PCB'}: 기판이 겹칩니다. 최소 ${PCB_GAP} mm 간격이 필요합니다.` });
+      const intersects = volumes[i].some(p => volumes[j].some(q =>
+        Math.abs(p.x - q.x) < (p.width + q.width)/2 + PCB_GAP &&
+        Math.abs(p.z - q.z) < (p.length + q.length)/2 + PCB_GAP &&
+        p.low < q.high + PCB_GAP && q.low < p.high + PCB_GAP));
+      if (intersects) errors.push({ id: b.id, relatedId: a.id, error: `${a.name || 'PCB'} ↔ ${b.name || 'PCB'}: 기판이 겹칩니다. 최소 ${PCB_GAP} mm 간격이 필요합니다.` });
     }
   }
   return errors;

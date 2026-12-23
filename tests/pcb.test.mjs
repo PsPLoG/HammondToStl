@@ -1,8 +1,9 @@
+import { randomComponents, tallest } from '../src/pcbComponents.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ENCLOSURES, DEFAULT_SETTINGS } from '../src/presets.js';
 import { getFastenerLayout } from '../src/fasteners.js';
-import { makePCB, movePCB, sanitizePCB, checkPCBLayout } from '../src/pcb.js';
+import { pcbSpan, makePCB, movePCB, sanitizePCB, checkPCBLayout } from '../src/pcb.js';
 const settings = {...DEFAULT_SETTINGS};
 const preset = ENCLOSURES['1590B'];
 const mounting = getFastenerLayout(preset,settings);
@@ -63,4 +64,36 @@ test('PCB clearance includes the inner corner of each wall reinforcement beyond 
       assert.deepEqual(atGap(0.8), []);
     }
   }
+});
+
+test('random PCB packages fit the board, do not overlap and reproduce after import', () => {
+  for (const width of [8, 16, 40]) {
+    for (let seed = 0; seed < 30; seed++) {
+      const board = { ...makePCB(preset, settings), kind: 'random', seed, width, length: width };
+      const parts = randomComponents(board);
+      assert.ok(parts.length);
+      assert.deepEqual(randomComponents(sanitizePCB(JSON.parse(JSON.stringify(board)), preset, settings)), parts);
+      const peak = Math.max(...parts.map(p => p.height));
+      assert.equal(pcbSpan(board).high, board.bottomY + board.thickness + peak);
+      parts.forEach((p, i) => {
+        assert.ok(Math.abs(p.x) + p.width/2 <= width/2 - .799);
+        assert.ok(Math.abs(p.z) + p.length/2 <= width/2 - .799);
+        for (const q of parts.slice(0, i)) {
+          assert.ok(Math.abs(p.x-q.x) >= (p.width+q.width)/2+.799 ||
+            Math.abs(p.z-q.z) >= (p.length+q.length)/2+.799);
+        }
+      });
+    }
+  }
+});
+
+test('random PCB height and stacking checks follow the tallest package footprint', () => {
+  const a = { ...makePCB(preset, settings), kind: 'random', seed: 37 };
+  const peak = tallest(randomComponents(a));
+  const b = { ...a, id: 'b', kind: 'blank', x: peak.x, z: peak.z, width: 8, length: 8, bottomY: pcbSpan(a).high - 1 };
+  const collides = board => checkPCBLayout([a,board],preset,settings,mounting).some(i => i.relatedId);
+  assert.ok(collides(b));
+  assert.ok(!collides({ ...b, x: -Math.sign(peak.x)*15, z: -Math.sign(peak.z)*25 }));
+  assert.ok(checkPCBLayout([{ ...a, bottomY: preset.h - settings.wall - peak.height }], preset, settings, mounting)
+    .some(issue => issue.error.includes('높이')));
 });

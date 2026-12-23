@@ -729,3 +729,11 @@ button { -webkit-tap-highlight-color: transparent; }
   .topbar-main .header-actions { gap: 3px; flex-wrap: wrap; }
   .header-actions .top-btn { padding: 0 5px; }
 }
+
+.pcb-random { display:flex; align-items:center; justify-content:center; gap:7px; width:100%; padding:9px; margin:10px 0; border-radius:7px; background:#e1f5ec; color:#17664f; border:1px solid #b7e3d1; font-size:12px; font-weight:700; }
+.pcb-random:hover { background:#caf0df; }
+.pcb-heights { display:grid; grid-template-columns:1fr auto; gap:8px; align-items:center; padding:12px; background:#f2f7f5; color:#375853; border-radius:8px; margin-bottom:12px; font-size:11px; font-variant-numeric:tabular-nums; }
+.pcb-heights :is(b,strong) { text-align:right; }
+.pcb-heights strong { font-size:15px; color:#11644f; }
+.pcb-heights .danger { color:#bd243b; }
+.pcb-peak { display:block; transform:translateY(-85%); background:#163a35; color:#c5ff9b; white-space:nowrap; padding:4px 7px; border-radius:5px; font-size:11px; font-weight:700; }

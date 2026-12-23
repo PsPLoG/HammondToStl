@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { pcbSpan } from './pcb.js';
+import { pcbVolumes } from './pcb.js';
 
 // Some CAD imports are open surfaces. Clip those triangles directly instead
 // of treating empty space in the bounding box as material.
@@ -31,8 +31,9 @@ export function intersectionVertices({ Manifold, Mesh, keep }, boards, solids, o
   const output = [];
   const cube = box => keep(keep(Manifold.cube(box.getSize(new THREE.Vector3()).toArray()))
     .translate(box.min.toArray()));
-  const boxes = boards.map(board => {
-    const { low, high } = pcbSpan(board);
+  const volumes = boards.flatMap((board, owner) => pcbVolumes(board).map(v => ({ ...v, owner })));
+  const boxes = volumes.map(board => {
+    const { low, high } = board;
     return new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(board.x, (low + high) / 2, board.z),
       new THREE.Vector3(board.width, high - low, board.length));
   });
@@ -45,7 +46,9 @@ export function intersectionVertices({ Manifold, Mesh, keep }, boards, solids, o
   };
   blocks.forEach((block, i) => {
     for (const solid of solids) intersect(block, solid);
-    for (let j = 0; j < i; j++) intersect(block, blocks[j]);
+    for (let j = 0; j < i; j++) {
+      if (volumes[i].owner !== volumes[j].owner && boxes[i].intersectsBox(boxes[j])) intersect(block, blocks[j]);
+    }
   });
   for (const { vertices, indices, min, max } of obstacles) {
     const bounds = vertices ? new THREE.Box3().setFromArray(vertices) :

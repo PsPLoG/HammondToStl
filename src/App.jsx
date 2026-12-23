@@ -1,3 +1,4 @@
+import { randomComponents, tallest } from './pcbComponents.js';
 import { useDesignHistory } from './useDesignHistory.js';
 import { netMatrix, netDelta, flipWallPart } from './faceNet.js';
 import PCBModel from './PCBModel.jsx';
@@ -13,7 +14,7 @@ import * as THREE from 'three';
 import {
   Box, BoxSelect, Check, ChevronDown, CircleHelp, Copy, Download, Eye, EyeOff,
   FileDown, FileJson, Grip, ImagePlus, Info, Layers3, Magnet, Maximize2, Minus, MousePointer2,
-  MoveHorizontal, MoveVertical, Plus, RotateCcw, Undo2, Redo2, Save, Trash2, Upload,
+  MoveHorizontal, MoveVertical, Plus, Shuffle, RotateCcw, Undo2, Redo2, Save, Trash2, Upload,
   WandSparkles, X, AlertTriangle, Crosshair, Ruler, CircleDot, CircleCheck,
 } from 'lucide-react';
 import { COMPONENTS, DEFAULT_PARTS, DEFAULT_SETTINGS, ENCLOSURES, CUSTOM_LIMITS, customDimensions, FACES, getPreset, newPartDefaults } from './presets.js';
@@ -1026,6 +1027,13 @@ function Inspector({ checkStatus, selected, parts, settings, onUpdate, onDuplica
 }
 
 function PCBInspector({ checkStatus, board, pcbIssues, preset, settings, onUpdate, onDelete, issueCount }) {
+  const components = board.kind === 'random' ? randomComponents(board) : [];
+  const peak = tallest(components);
+  const high = board.bottomY + board.thickness + (peak?.height ?? 0);
+  const clearance = preset.h - settings.wall - high;
+  const shuffle = () => onUpdate(board.id, {
+    kind: 'random', seed: Math.floor(Math.random() * 4294967296), componentHeight: 0,
+  });
   const boardIssues = pcbIssues.filter(i => i.id === board.id || i.relatedId === board.id);
   return <>
     <div className="inspector-body">
@@ -1035,18 +1043,29 @@ function PCBInspector({ checkStatus, board, pcbIssues, preset, settings, onUpdat
         <label className="artwork-select">기판 모델
           <select value={board.kind} onChange={e => {
             const kind = e.target.value;
+            if (kind === 'random') return shuffle();
             onUpdate(board.id, { kind, componentHeight: kind === 'pedal' ? 11 : 0, solderHeight: kind === 'pedal' ? 1.5 : 0 });
           }}>
             <option value="blank">기본 PCB</option>
             <option value="perf">만능기판 · 2.54 mm 피치</option>
             <option value="pedal">페달 회로 예시 · DIP-8</option>
+            <option value="random">랜덤 부품 기판</option>
           </select>
         </label>
+        <button type="button" className="pcb-random" onClick={shuffle}>
+          <Shuffle size={15}/>{peak ? '부품 다시 배치' : '부품 랜덤 배치'}
+        </button>
+        {peak && <div className="pcb-heights" aria-live="polite">
+          <span>{components.length}개 중 최고 · {peak.name}</span><strong>{peak.height.toFixed(1)} mm</strong>
+          <span>하판 접합면 기준 최고점</span><b>{high.toFixed(1)} mm</b>
+          <span>{clearance < 0 ? '상판 초과' : '상판까지 여유'}</span>
+          <b className={clearance < 0.6 ? 'danger' : ''}>{Math.abs(clearance).toFixed(1)} mm</b>
+        </div>}
         <div className="two-fields">
-          <NumberField label="위쪽 부품 높이" value={board.componentHeight} min={0} max={100} onCommit={componentHeight => onUpdate(board.id,{componentHeight})} />
+          {!peak && <NumberField label="위쪽 부품 높이" value={board.componentHeight} min={0} max={100} onCommit={componentHeight => onUpdate(board.id,{componentHeight})} />}
           <NumberField label="아래쪽 납땜" value={board.solderHeight} min={0} max={20} onCommit={solderHeight => onUpdate(board.id,{solderHeight})} />
         </div>
-        <p className="micro-help">부품 배치는 예시입니다. 간섭 검사는 기판 전체 면적에 돌출 높이를 적용합니다. 모델을 바꾸면 높이가 초기화됩니다.</p>
+        <p className="micro-help">{peak ? '예시 치수입니다. 최고 높이는 기판 윗면 기준이며 부품별 외곽 치수로 간섭을 검사합니다. 기판 크기를 바꾸면 배치가 달라집니다.' : '부품 배치는 예시입니다. 간섭 검사는 기판 전체 면적에 돌출 높이를 적용합니다. 모델을 바꾸면 높이가 초기화됩니다.'}</p>
       </div>
       <div className="inspector-section"><h4><Ruler size={15} /> 실물 기판 크기</h4><div className="two-fields">
         <NumberField label="너비 X" value={board.width} min={8} max={Math.max(8,preset.w-2*settings.wall-1.6)} onCommit={width => onUpdate(board.id,{width})} />

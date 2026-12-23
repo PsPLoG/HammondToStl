@@ -56,3 +56,13 @@ test('closed CAD and measured bounds include only the volume inside the PCB', as
   assert.equal(clipped.min.x, 2.5);
   assert.equal(clipped.max.x, 5);
 });
+
+test('random board highlights only populated regions above the substrate', async () => {
+  const populated = { ...board, kind: 'random', seed: 16 };
+  const points = await preview([populated], [{ min: [-5, 6.7, -5], max: [5, 12, 5] }]);
+  assert.ok(points.length);
+  const bounds = new THREE.Box3().setFromArray(points);
+  assert.ok(bounds.min.x >= -4.201 && bounds.max.x <= 4.201);
+  assert.ok(bounds.min.z >= -4.201 && bounds.max.z <= 4.201);
+  assert.equal((await preview([populated], [{ min: [-5, 6.7, -5], max: [-4.5, 12, 5] }])).length, 0);
+});
