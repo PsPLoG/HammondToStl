@@ -66,9 +66,10 @@ export function sanitizeArtwork(raw) {
     u: Number(raw.u) || 0,
     v: Number(raw.v) || 0,
     relief: Math.min(2, Math.max(0.2, Number(raw.relief) || 0.6)),
-    flush: raw.flush === true,
+    flush: raw.flush === true || raw.backlit === true,
+    backlit: raw.backlit === true,
     ...(image.layers && {
-      stacked: image.layers.length > 1 && !raw.flush && raw.stacked === true,
+      stacked: image.layers.length > 1 && !raw.flush && !raw.backlit && raw.stacked === true,
       keepWhite: raw.keepWhite === true,
       ...(Number.isInteger(raw.fillIndex) && image.layers[raw.fillIndex] && { fillIndex: raw.fillIndex }),
       order: colorOrder({ colors: image.colors, order: raw.order }),

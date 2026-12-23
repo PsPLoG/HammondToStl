@@ -330,17 +330,18 @@ export function buildArtwork(preset, parts, artwork, { preview = false, settings
       });
 
       const emit = ({ section, colorIndex, caption }, offset = 0, bandDepth) => {
-        const flush = (caption ?? artwork).flush;
+        const backlit = !caption && artwork.backlit;
+        const flush = backlit || (caption ?? artwork).flush;
         const requested = bandDepth ?? caption?.relief ?? artwork.depths?.[colorIndex] ?? artwork.relief;
         const thickness = onLid ? settings.lidThickness : settings?.wall ?? 2;
-        const depth = flush ? Math.min(requested, thickness - 0.4) : requested;
+        const depth = backlit ? thickness : flush ? Math.min(requested, thickness - 0.4) : requested;
         const origin = base + (onLid ? -1 : 1) * (flush ? -depth : offset);
         const solid = place(Manifold.extrude(section, depth), [0, origin, 0], [onLid ? 90 : -90, 0, 0]);
         if (flush) inserts.push(solid);
         layers.push({ mesh: solidMesh(solid), path: preview ? sectionPath(section) : '',
           colorIndex, captionColor: caption?.color, offset, depth, volume: section.area() * depth });
       };
-      if (artwork.stacked && artwork.layers && !artwork.flush) {
+      if (artwork.stacked && artwork.layers && !artwork.flush && !artwork.backlit) {
         const images = new Map();
         for (const region of regions) {
           if (region.caption) emit(region);

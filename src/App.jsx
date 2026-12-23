@@ -647,7 +647,8 @@ function VisibleModel({ model, settings, preset, parts, selectedId, onSelect, on
       if (!preview || (lid && !settings.showLid)) return null;
       return <group key={imagePanel} position={[0, lid ? lidOffset : 0, 0]}>
         {preview.layers.map(({ mesh, colorIndex, captionColor }) => <mesh key={colorIndex} name="panel-artwork" geometry={mesh.geometry}>
-          <meshStandardMaterial color={captionColor ?? decoration.colors?.[colorIndex] ?? decoration.color} roughness={0.7} />
+          <meshStandardMaterial color={captionColor ?? decoration.colors?.[colorIndex] ?? decoration.color} roughness={0.7}
+            transparent={!!decoration.backlit && !captionColor} opacity={decoration.backlit && !captionColor ? 0.55 : 1} />
         </mesh>)}
         {(decoration.thinMode === 'warn' || showArtworkWarning) && preview.thinPath &&
           <ArtworkWarning path={preview.path} thinPath={preview.thinPath} preset={preset} onLid={lid}
@@ -1073,7 +1074,7 @@ function usePanelGraphic(imagePanel, artworkDraft, labels, caseKey, preset, sett
     surfaceHeight: artwork?.stacked ? stackPlan(artwork).at(-1).end / 5 : artwork && !artwork.flush ? Math.max(...(artwork.depths ?? [artwork.relief])) : 0,
   } : null;
   const graphicKey = decoration && JSON.stringify([caseKey, artwork?.u, artwork?.v, artwork?.width,
-    artwork?.relief, artwork?.flush, artwork?.stacked, artwork?.order, artwork?.depths, artwork?.nozzle, artwork?.thinMode, captions]) + artworkSourceKey;
+    artwork?.relief, artwork?.flush, artwork?.backlit, artwork?.stacked, artwork?.order, artwork?.depths, artwork?.nozzle, artwork?.thinMode, captions]) + artworkSourceKey;
   const graphicPreview = useMeshPreview('artwork', graphicKey, { preset, settings, parts: cuts, artwork: decoration, imagePanel });
   const artworkPreview = graphicPreview?.key === graphicKey ? graphicPreview.artwork : null;
   return { imagePanel, artwork, artworkPreview, decoration, fillIndex, repaired,
@@ -1245,7 +1246,7 @@ export default function App() {
       setArtworkOriginal({ file, options, colors: next.colors, edit });
       setArtwork(previous => previous ? fitArtwork({
         ...next, width: previous.width, u: previous.u, v: previous.v,
-        flush: previous.flush, relief: previous.relief, color: previous.color,
+        backlit: previous.backlit, flush: previous.flush, relief: previous.relief, color: previous.color,
         ...(next.colors && previous.colors && previousSource?.colors && {
           stacked: next.colors.length > 1 && previous.stacked,
           order: colorOrder({ colors: next.colors, order: previous.order }),
@@ -1670,13 +1671,15 @@ export default function App() {
             <NumberField label="이미지 중심 X" value={round1(artwork.u)} min={-Infinity} max={Infinity} onCommit={u => replaceArtwork({ u })} />
             <NumberField label="이미지 중심 Z" value={round1(artwork.v)} min={-Infinity} max={Infinity} onCommit={v => replaceArtwork({ v })} />
             <label className="artwork-select">표면 처리
-              <select value={artwork.stacked ? 'stack' : artwork.flush ? 'flush' : 'raised'}
-                onChange={e => replaceArtwork({ stacked: e.target.value === 'stack', flush: e.target.value === 'flush' })}>
+              <select value={artwork.backlit ? 'backlit' : artwork.stacked ? 'stack' : artwork.flush ? 'flush' : 'raised'}
+                onChange={e => replaceArtwork({ stacked: e.target.value === 'stack', backlit: e.target.value === 'backlit', flush: ['flush', 'backlit'].includes(e.target.value) })}>
                 <option value="raised">양각</option>
                 <option value="flush">매립</option>
+                <option value="backlit">투명 필라멘트 · LED 투과</option>
                 {artwork.colors?.length > 1 && <option value="stack">색상별 적층</option>}
               </select>
             </label>
+            {artwork.backlit && <p>그림 전체가 판 안쪽까지 이어집니다. 3MF를 열고 각 이미지 파트에 투명 필라멘트를 지정하세요. 벽이나 기판이 빛을 가리지 않도록 LED 위치를 확인하세요.</p>}
             <label className="artwork-select">노즐 지름 <select value={artwork.nozzle} onChange={event => replaceArtwork({ nozzle: Number(event.target.value) })}>
               {ARTWORK_NOZZLES.map(diameter => <option key={diameter} value={diameter}>{diameter} mm</option>)}
             </select></label>
@@ -1707,6 +1710,7 @@ export default function App() {
                   value={color} onChange={next => replaceArtwork(artwork.colors
                     ? { colors: artwork.colors.map((current, i) => i === index ? next : current) }
                     : { color: next })} />
+                {artwork.backlit ? <div className="band-height">투과 두께<b>{imagePanel === 'lid' ? settings.lidThickness : settings.wall} mm</b></div> :
                 <div className="depth-inputs">
                   {artwork.stacked ? <div className="band-height">색상 두께<b>{depth.toFixed(1)} mm</b></div> :
                   <NumberField label={artwork.flush ? '매립 깊이' : '양각 높이'} value={depth}
@@ -1718,7 +1722,7 @@ export default function App() {
                         <option key={i} value={(i + 1) / 5}>{i + 1}층</option>)}
                     </select>
                   </label>
-                </div>
+                </div>}
               </div>;
             })}
           </div>

@@ -354,6 +354,23 @@ function meshVolume({ geometry }) {
 }
 
 for (const mountingPanel of ['top', 'lid']) {
+  test('backlit artwork replaces the entire panel thickness on ' + mountingPanel, async () => {
+    const settings = { ...DEFAULT_SETTINGS, mountingPanel, wall: 3, lidThickness: 4 };
+    const lid = mountingPanel === 'lid';
+    const thickness = lid ? settings.lidThickness : settings.wall;
+    const artwork = sanitizeArtwork({ rows: ['1'], width: 10, backlit: true }, preset);
+    const panel = await (lid ? buildLid : buildShell)(preset, settings);
+    for (const preview of [true, false]) {
+      const { panelMesh, layers } = await buildArtwork(preset, [], artwork, { settings, preview });
+      assert.equal(layers[0].depth, thickness);
+      assert.ok(Math.abs(meshVolume(layers[0].mesh) - 100 * thickness) < 0.01);
+      assert.ok(Math.abs(meshVolume(panel) - meshVolume(panelMesh) - 100 * thickness) < 0.01);
+      layers[0].mesh.geometry.dispose();
+      panelMesh.geometry.dispose();
+    }
+    panel.geometry.dispose();
+  });
+
   test('flush colors replace equal panel volume at independent depths on ' + mountingPanel, async () => {
     const settings = { ...DEFAULT_SETTINGS, mountingPanel };
     const artwork = sanitizeArtwork({
